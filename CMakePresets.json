@@ -1,0 +1,87 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "clang-debug",
+      "displayName": "Clang Debug",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/clang-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_COMPILER": "C:/Program Files/LLVM/bin/clang.exe",
+        "CMAKE_CXX_COMPILER": "C:/Program Files/LLVM/bin/clang++.exe",
+        "CMAKE_TOOLCHAIN_FILE": "C:/vcpkg/scripts/buildsystems/vcpkg.cmake"
+      },
+      "environment": {
+        "VULKAN_SDK": "C:/VulkanSDK/1.4.357.0",
+        "PATH": "C:/VulkanSDK/1.4.357.0/Bin;$penv{PATH}"
+      }
+    },
+    {
+      "name": "mingw-debug",
+      "displayName": "MSYS2 UCRT64 Debug",
+      "generator": "MinGW Makefiles",
+      "binaryDir": "${sourceDir}/build/mingw-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_CXX_COMPILER": "C:/msys64/ucrt64/bin/g++.exe",
+        "CMAKE_TOOLCHAIN_FILE": "C:/vcpkg/scripts/buildsystems/vcpkg.cmake",
+        "VCPKG_TARGET_TRIPLET": "x64-mingw-dynamic"
+      },
+      "environment": {
+        "VULKAN_SDK": "C:/VulkanSDK/1.4.357.0",
+        "PATH": "C:/msys64/ucrt64/bin;C:/VulkanSDK/1.4.357.0/Bin;$penv{PATH}"
+      }
+    },
+    {
+      "name": "linux-glass",
+      "displayName": "Linux Glass toolkit and apps",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux-glass",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "SPATIALUI_BUILD_ENGINE": "OFF",
+        "SPATIALUI_REGISTER_GPU_TESTS": "ON"
+      }
+    },
+    {
+      "name": "linux-tensor",
+      "displayName": "Linux tensor toolkit and demos",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux-tensor",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "SPATIALUI_BUILD_ENGINE": "OFF",
+        "SPATIALUI_REGISTER_GPU_TESTS": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "clang-debug",
+      "configurePreset": "clang-debug"
+    },
+    {
+      "name": "mingw-debug",
+      "configurePreset": "mingw-debug"
+    },
+    {
+      "name": "linux-glass",
+      "configurePreset": "linux-glass"
+    },
+    {
+      "name": "linux-tensor",
+      "configurePreset": "linux-tensor"
+    }
+  ]
+}

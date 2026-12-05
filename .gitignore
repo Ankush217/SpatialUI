@@ -1,0 +1,33 @@
+# CMake and native build output
+/build/
+/build-*/
+/out/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+CMakeUserPresets.json
+compile_commands.json
+Testing/
+*.o
+*.obj
+*.a
+*.so
+*.so.*
+*.dll
+*.dylib
+*.exe
+*.spv
+.ninja_deps
+.ninja_log
+
+# Local editors, logs, captures and runtime files
+/.cache/
+/.idea/
+/.vscode/
+*.swp
+*.log
+*.ppm
+*.jsonl
+.env
+.env.*
+.DS_Store

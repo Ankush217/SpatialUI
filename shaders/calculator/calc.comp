@@ -1,0 +1,150 @@
+#version 450
+#include "common.glsl"
+#include "../glass/motion.glsl"
+layout(local_size_x=1) in;
+const int DIG[20]=int[](0,0,0,0,7,8,9,0,4,5,6,0,1,2,3,0,0,0,0,0);
+const uint BLANK=0, ZERO=48, DOT=46, MINUS=127;
+const int PENDING=2, FRESH=3, LAST=4, ERROR=5, HASREPEAT=6, HOLD=7, MOTION=8, HOVER=9;
+const int TYPED=10, SIGN=11, NLEN=12, NDOT=13;
+double getD(int p){return packDouble2x32(uvec2(s[p],s[p+1]));}
+void putD(int p,double v){uvec2 b=unpackDouble2x32(v);s[p]=b.x;s[p+1]=b.y;}
+float f(int p){return glassRead(p);}
+void putF(int p,float v){glassWrite(p,v);}
+void clear(int p){for(int i=0;i<24;i++)s[p+i]=0;}
+int lengthOf(int p){int n=0;for(int i=0;i<24;i++){if(s[p+i]==0)break;n++;}return n;}
+void copyLine(int dst,int src){for(int i=0;i<24;i++)s[dst+i]=s[src+i];}
+void setError(){
+ clear(DISP); s[DISP]=69;s[DISP+1]=114;s[DISP+2]=114;s[DISP+3]=111;s[DISP+4]=114;
+ s[ERROR]=1;s[PENDING]=0;s[HASREPEAT]=0;s[FRESH]=1;s[TYPED]=0;
+}
+void putNum(int p,double value){
+ clear(p); int idx=0; if(value<0.0LF){s[p+idx++]=MINUS;value=-value;}
+ if(value==0.0LF){s[p+idx]=ZERO;return;}
+ int e=0; double n=value;
+ for(int k=0;k<309 && n>=10.0LF;k++){n/=10.0LF;e++;}
+ for(int k=0;k<324 && n<1.0LF;k++){n*=10.0LF;e--;}
+ uint digits=uint(floor(n*100000000.0LF+0.5LF));
+ if(digits>=1000000000u){digits=100000000u;e++;}
+ uint ds[9]; uint div=100000000u;
+ for(int i=0;i<9;i++){ds[i]=digits/div;digits%=div;div/=10u;}
+ int end=8;for(int i=8;i>0;i--){if(ds[i]!=0u)break;end--;}
+ bool sci=e>=9||e<=-6;
+ if(sci){
+   s[p+idx++]=ZERO+ds[0];if(end>0)s[p+idx++]=DOT;
+   for(int i=1;i<=end;i++)s[p+idx++]=ZERO+ds[i];
+   s[p+idx++]=101;s[p+idx++]=e<0?MINUS:43u;
+   uint v=uint(abs(e));if(v>=100u)s[p+idx++]=ZERO+v/100u;if(v>=10u)s[p+idx++]=ZERO+(v/10u)%10u;s[p+idx++]=ZERO+v%10u;
+ }else if(e<0){
+   s[p+idx++]=ZERO;s[p+idx++]=DOT;
+   for(int i=0;i<(-e-1);i++)s[p+idx++]=ZERO;
+   for(int i=0;i<=end;i++)s[p+idx++]=ZERO+ds[i];
+ }else{
+   for(int i=0;i<=max(end,e);i++){if(i==e+1)s[p+idx++]=DOT;s[p+idx++]=ZERO+ds[i];}
+ }
+}
+double value(){
+ if(s[TYPED]==0)return getD(20);
+ double v=0.0LF, decimal=0.0LF;
+ for(int i=0;i<int(s[NLEN]);i++){uint c=s[64+i];
+  if(c==DOT){decimal=0.1LF;continue;}
+  if(decimal>0.0LF){v+=double(c-ZERO)*decimal;decimal*=0.1LF;}
+  else v=v*10.0LF+double(c-ZERO);
+ }
+ return s[SIGN]==0?v:-v;
+}
+void showTyped(){clear(DISP);int j=0;if(s[SIGN]!=0)s[DISP+j++]=MINUS;
+ for(int i=0;i<int(s[NLEN]);i++)s[DISP+j+i]=s[64+i];
+}
+void startTyped(){s[TYPED]=1;s[SIGN]=0;s[NLEN]=1;s[NDOT]=0;s[64]=ZERO;s[FRESH]=0;}
+void resetCalc(){
+ for(int i=2;i<=6;i++)s[i]=0;
+ putD(20,0.0LF);putD(22,0.0LF);putD(24,0.0LF);
+ startTyped();showTyped();clear(EXPR);
+}
+uint opGlyph(int op){if(op==3)return 128;if(op==7)return 129;if(op==11)return MINUS;if(op==15)return 43;return 61;}
+void expression(double base,int op){
+ putNum(EXPR,base);int n=lengthOf(EXPR);s[EXPR+n]=32;s[EXPR+n+1]=opGlyph(op);
+}
+bool calculate(double a,double b,int op,out double v){
+ if(op==3&&b==0.0LF)return false;
+ if(op==3)v=a/b;else if(op==7)v=a*b;else if(op==11)v=a-b;else if(op==15)v=a+b;else v=b;
+ return !isnan(v)&&!isinf(v);
+}
+bool operation(int key){
+ if(key==0){resetCalc();return true;}
+ if(s[ERROR]!=0){if(key==1||key==2||key==3||key==7||key==11||key==15||key==19||key==24)return false;resetCalc();}
+ if(key==24){
+   if(s[FRESH]!=0)return false;
+   if(s[TYPED]==0){startTyped();showTyped();return true;}
+   if(s[NLEN]>1){s[NLEN]--;if(s[64+int(s[NLEN])]==DOT)s[NDOT]=0;}
+   else {s[64]=ZERO;s[SIGN]=0;s[NDOT]=0;}
+   showTyped();return true;
+ }
+ if(key==1||key==2){
+   if(key==1&&s[TYPED]!=0&&s[FRESH]==0){s[SIGN]=1-s[SIGN];showTyped();return true;}
+   if(s[FRESH]!=0&&s[PENDING]!=0)startTyped();
+   double v=value();v=key==1?-v:v/100.0LF;
+   if(s[PENDING]!=0&&key==2&&s[FRESH]==0&&(s[PENDING]==11||s[PENDING]==15))v*=getD(22);
+   s[TYPED]=0;s[FRESH]=0;putD(20,v);putNum(DISP,v);return true;
+ }
+ if(key==19){
+   int op=int(s[PENDING]);double a=value();double b=a;double result;
+   if(op!=0){a=getD(22);if(s[FRESH]!=0)b=a;putD(24,b);s[LAST]=uint(op);s[HASREPEAT]=1;}
+   else if(s[HASREPEAT]!=0){op=int(s[LAST]);b=getD(24);}
+   else {s[FRESH]=1;return false;}
+   if(!calculate(a,b,op,result)){setError();return true;}
+   expression(a,op);int n=lengthOf(EXPR);s[EXPR+n]=32;
+   // Compose the trailing operand without keeping CPU-side strings.
+   putNum(208,b);for(int i=0;i<17&&n+i+1<23&&s[208+i]!=0;i++)s[EXPR+n+i+1]=s[208+i];
+   s[PENDING]=0;s[TYPED]=0;s[FRESH]=1;putD(20,result);putNum(DISP,result);return true;
+ }
+ if(key==3||key==7||key==11||key==15){
+   double v=value();if(s[PENDING]!=0&&s[FRESH]==0){double computed;
+    if(!calculate(getD(22),v,int(s[PENDING]),computed)){setError();return true;}v=computed; }
+   putD(20,v);putD(22,v);s[PENDING]=uint(key);s[FRESH]=1;s[TYPED]=0;s[HASREPEAT]=0;
+   expression(v,key);putNum(DISP,v);return true;
+ }
+ if(key==17||key==18||key==16||(key>=4&&key<=14)){
+   if(s[FRESH]!=0||s[TYPED]==0){if(s[PENDING]==0)clear(EXPR);startTyped();s[HASREPEAT]=0;}
+   if(key==18){
+     if(s[NDOT]!=0)return false;
+     s[64+int(s[NLEN])]=DOT;s[NLEN]++;s[NDOT]=1;
+   }else{
+     uint c=ZERO+uint(DIG[key]);bool leading=s[NLEN]==1&&s[64]==ZERO;
+     if(leading){if(c==ZERO)return false;s[64]=c;if(key==17){s[65]=ZERO;s[NLEN]=2;}}
+     else {if(s[NLEN]>=12)return false;s[64+int(s[NLEN])]=c;s[NLEN]++;if(key==17&&s[NLEN]<12){s[64+int(s[NLEN])]=ZERO;s[NLEN]++;}}
+   }
+   showTyped();return true;
+ }
+ return false;
+}
+void main(){
+ if(s[0]==0){s[0]=1;s[7]=100;resetCalc();copyLine(PREV,DISP);}
+ float dt=glassDelta();
+ vec2 pt=scenePoint(pc.pointer.xy);
+ int hover=-1;
+ for(int k=0;k<20;k++)if(glassContains(pt,keyCenter(k),vec2(40,28),19.))hover=k;
+ int themeHit=glassThemeHit(pt);if(themeHit>=0)hover=20+themeHit;
+ s[HOVER]=uint(hover+1);
+ int key=pc.event.x;uint clicked=glassClick(HOLD,uint(hover+1));
+ if(key<0&&clicked!=0u)key=int(clicked)-1;
+ if(pc.event.w!=0)s[MOTION]=1-s[MOTION];
+ if(key==25)key=20+int((s[1]+1)%4);
+ if(key>=20&&key<=23){s[1]=uint(key-20);putF(58,1.);}
+ else if(key>=0){
+  if(key<20)putF(32+key,1.);
+  copyLine(232,DISP);
+  if(operation(key)){
+   bool changed=false;for(int i=0;i<24;i++)changed=changed||(s[232+i]!=s[DISP+i]);
+   if(changed){copyLine(PREV,232);putF(56,1.);}
+  }
+ }
+ for(int k=0;k<20;k++){
+   float desired=hover==k?.35:0.;if(s[HOLD]==uint(k+1))desired=.84;
+   glassAnimate(32+k,desired,dt,14.);
+ }
+ putF(56,f(56)*exp(-dt*11.));
+ putF(58,f(58)*exp(-dt*3.7));
+ glassPaletteTick(1,MOTION,57,60,dt);
+ glassAdvanceClock(59,57,dt);
+}

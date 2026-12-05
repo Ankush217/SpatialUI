@@ -1,0 +1,186 @@
+#version 450
+#define SCENE_QUAL coherent
+#include "../glass/frame.glsl"
+#include "tensor.glsl"
+#include "../glass/motion.glsl"
+layout(local_size_x=32) in;
+struct Target {vec2 point;vec2 size;};
+float anchor(float position,float span,float kind,float pad){
+ if(kind==1.)return position-span*.5+pad;
+ if(kind==2.)return position;
+ if(kind==3.)return position+span*.5-pad;
+ return 0.;
+}
+// Authoring graph is validated for cycles and finite depth on the CPU.
+Target targetOf(int i){
+ int path[9];int n=0;int j=i;
+ for(int it=0;it<9&&j>=0;it++){path[n++]=j;j=int(lane(j,5,6))-1;}
+ float vscale=min(pc.viewport.x/450.,pc.viewport.y/design.y);
+ vec2 span=pc.viewport.xy/max(vscale,.001);
+ Target value=Target(design*.5,span);
+ for(int k=n-1;k>=0;k--){
+  int q=path[k];vec2 pos=vec2(lane(q,0,0),lane(q,0,1))+vec2(lane(q,4,0),lane(q,4,1));
+  vec2 size=vec2(lane(q,1,0),lane(q,1,1));int mode=int(lane(q,5,7));
+  vec2 fit=vec2(lane(q,4,6),lane(q,4,7));
+  if(mode<=1){
+   pos+=vec2(anchor(value.point.x,value.size.x,lane(q,5,0),lane(q,5,2)),
+             anchor(value.point.y,value.size.y,lane(q,5,1),lane(q,5,3)));
+   if(fit.x>0.)size.x=max(1.,(value.size.x-2.*lane(q,6,7))*fit.x);
+   if(fit.y>0.)size.y=max(1.,(value.size.y-2.*lane(q,6,7))*fit.y);
+  }else{
+   // Equal cells. A row/column is the corresponding one-dimensional grid.
+   int columns=max(1,int(lane(q,6,4))),rows=max(1,int(lane(q,7,3))),slot=int(lane(q,6,3));
+   vec2 cells=vec2(columns,rows);vec2 gap=vec2(lane(q,6,5),lane(q,6,6));float inset=lane(q,6,7);
+   vec2 cell=max(vec2(1),(value.size-2.*inset-(cells-1.)*gap)/cells);
+   pos+=value.point-value.size*.5+inset+(cell+gap)*vec2(slot%columns,slot/columns)+cell*.5;
+   if(fit.x>0.)size.x=max(1.,cell.x*fit.x);
+   if(fit.y>0.)size.y=max(1.,cell.y*fit.y);
+  }
+  value=Target(pos,size*lane(q,4,3));
+ }
+ return value;
+}
+void store3(int q,vec3 a){glassWrite(q,a.x);glassWrite(q+1,a.y);glassWrite(q+2,a.z);}
+vec3 dragPoint(Ray ray,vec3 center,vec3 normal,out bool valid){
+ float denom=dot(ray.towardViewer,normal);
+ valid=abs(denom)>.018;
+ float t=valid?dot(center-ray.origin,normal)/denom:0.;
+ valid=valid&&abs(t)<5000.;
+ return ray.origin+ray.towardViewer*t;
+}
+void main(){
+ int i=int(gl_LocalInvocationIndex);float dt=glassDelta();
+ if(i==0){
+  if(s[0]==0){s[0]=1;s[THEME]=s[401];s[REDUCED]=s[402];glassWrite(MOTION,1.-float(s[402]));glassWrite(WEIGHTS+int(s[THEME]),1.);}
+  if(pc.event.w!=0)s[REDUCED]=1u-s[REDUCED];
+  glassWrite(84,glassRead(84)+dt);
+  if(s[REDUCED]==0)glassWrite(85,glassRead(85)+dt);
+ }
+ memoryBarrierBuffer();barrier();
+ for(int laneId=i;laneId<countTensors();laneId+=32){
+  int p=solvedAt(laneId);
+  float start=glassRead(12800+laneId),end=glassRead(12928+laneId),clock=glassRead(84);
+  bool pending=end>0.&&clock<start&&s[REDUCED]==0;
+  bool snap=s[p+31]==0||s[REDUCED]!=0||(!pending&&lane(laneId,4,4)==0.);
+  bool stop=end>0.&&clock>=end&&clock-dt<end;
+  snap=snap||stop;
+  float poseDt=pending?0.:dt;
+  uint id=uint(laneId+1);
+  float strength=glassEase(glassRead(p+15),s[PRESSED]==id?.86:s[HOVER]==id?.35:s[FOCUS]==id?.22:0.,dt,13.);
+  glassWrite(p+15,strength);
+  Target target=targetOf(laneId);
+  vec3 xyz=vec3(target.point,lane(laneId,0,2)+lane(laneId,4,2));
+  xyz.z-=lane(laneId,4,5)*strength*glassRead(MOTION);
+  float sizeScale=lane(laneId,4,3);
+  vec2 size=target.size*.5;
+  vec3 angles=triple(laneId,0,3);
+  if(!snap)for(int j=0;j<3;j++){
+   float current=glassRead(p+18+j);
+   float nearby=current+mod(angles[j]-current+3.14159265,6.28318530)-3.14159265;
+   angles[j]=glassEase(current,nearby,poseDt,lane(laneId,4,4));
+  }
+  store3(p+18,angles);
+  mat3 orientation=basis(angles.x,angles.y,angles.z);
+  bool shelfOn=s[416]!=0u&&!isPinned(laneId);
+  bool chosen=shelfOn&&uint(lane(laneId,7,0))+1u==s[416];
+  float shelfRate=glassRead(419);bool snapShelf=s[p+31]==0||s[REDUCED]!=0||shelfRate==0.;
+  float lift=chosen?glassRead(417):0.,fade=(shelfOn&&!chosen)?glassRead(418):1.;
+  glassWrite(p+21,snapShelf?lift:glassEase(glassRead(p+21),lift,dt,shelfRate));
+  glassWrite(p+22,snapShelf?fade:glassEase(glassRead(p+22),fade,dt,shelfRate));
+  float depthResponse=lane(laneId,5,5);
+  bool snapLayer=s[p+31]==0||(!pending&&depthResponse==0.)||s[REDUCED]!=0||stop;
+  float layer=snapLayer?lane(laneId,5,4):glassEase(glassRead(p+16),lane(laneId,5,4),poseDt,depthResponse);
+  glassWrite(p+16,layer);
+  for(int j=0;j<3;j++){
+   float old=j==2?glassRead(p+17):glassRead(p+j);
+   float x=snap?xyz[j]:glassEase(old,xyz[j],poseDt,lane(laneId,4,4));
+   if(j==2){glassWrite(p+17,x);x+=layer+glassRead(p+21);}
+   glassWrite(p+j,x);glassWrite(p+6+j,orientation[0][j]);glassWrite(p+9+j,orientation[1][j]);
+  }
+  for(int j=0;j<2;j++)glassWrite(p+3+j,snap?size[j]:glassEase(glassRead(p+3+j),size[j],poseDt,lane(laneId,4,4)));
+  glassWrite(p+5,min(lane(laneId,1,2)*sizeScale,min(glassRead(p+3),glassRead(p+4))));
+  s[p+31]=1;
+ }
+ memoryBarrierBuffer();barrier();
+ if(i!=0)return;
+ vec2 px=pc.pointer.xy;vec2 point=scenePoint(px);
+ int lens=lensAt(px);Ray ray=rayAtPixel(px,lens),hud=rayAtPixel(px,2);
+ uint hit=0;float depth=MISS;int front=-1;
+ int first=-1,next=-1;float firstDepth=MISS,nextDepth=MISS;
+ bool same=distance(px,vec2(glassRead(37),glassRead(38)))<=9.&&int(s[39])==lens;
+ int last=same?int(s[35])-1:-1;
+ Intersection old=Intersection(MISS,vec2(0),0);
+ if(interactive(last))old=visibleSurface(last,px,lens,ray,hud);
+ if(old.depth==MISS||old.distance>0.)last=-1;
+ for(int n=0;n<countTensors();n++){
+  bool canClick=interactive(n);
+  bool blocks=lane(n,3,2)>0.&&lane(n,2,1)>.005;
+  if(!canClick&&!blocks)continue;
+  Intersection touch=visibleSurface(n,px,lens,ray,hud);
+  if(touch.depth==MISS||touch.distance>0.)continue;
+  if(precedes(touch.depth,n,depth,front)){depth=touch.depth;front=n;hit=canClick?uint(n+1):0u;}
+  if(canClick&&precedes(touch.depth,n,firstDepth,first)){first=n;firstDepth=touch.depth;}
+  if(canClick&&last>=0&&precedes(old.depth,last,touch.depth,n)&&precedes(touch.depth,n,nextDepth,next)){next=n;nextDepth=touch.depth;}
+ }
+ int theme=s[423]==0u?glassThemeHit(point):-1;if(theme>=0)hit=uint(LIMIT+1+theme);
+ s[36]=0;
+ if(pc.event.x==122&&first>=0&&theme<0){
+  if(last<0){for(int n=0;n<countTensors();n++){
+   if(n==first||!interactive(n))continue;
+   Intersection touch=visibleSurface(n,px,lens,ray,hud);
+   if(touch.depth!=MISS&&touch.distance<=0.&&precedes(touch.depth,n,nextDepth,next)){next=n;nextDepth=touch.depth;}
+  }}
+  int chosen=next<0?first:next;
+  s[35]=uint(chosen+1);s[36]=s[35];s[FOCUS]=s[35];
+  glassWrite(37,px.x);glassWrite(38,px.y);s[39]=uint(lens);
+ }
+ if(pc.event.y!=0)s[35]=0;
+ s[HOVER]=hit<=uint(LIMIT)?hit:0;
+ s[ACTION]=0;s[ACTIONID]=0;
+ uint oldPress=s[PRESSED];uint dragSource=pc.event.y!=0?hit:oldPress;
+ s[25]=0;s[26]=0;
+ if(pc.event.y!=0){
+  s[27]=0;
+  if(hit>0&&hit<=uint(LIMIT)&&lane(int(hit)-1,3,5)==0.)s[FOCUS]=hit;
+ }
+ if(dragSource>0&&dragSource<=uint(LIMIT)&&interactive(int(dragSource)-1)&&lane(int(dragSource)-1,3,4)>0.&&all(greaterThanEqual(pc.pointer.xy,vec2(0)))){
+  int n=int(dragSource)-1;int base=solvedAt(n);
+  if(pc.event.y!=0){
+   vec3 center=fields(base),right=fields(base+6),down=fields(base+9);
+   int policy=int(lane(n,3,6));
+   vec3 normal=policy==1?vec3(0,0,1):policy==2?vec3(0,1,0):policy==3?vec3(1,0,0):cross(right,down);
+   int view=isPinned(n)?2:lens;
+   store3(56,center);store3(59,normal);store3(62,right);s[68]=uint(view);glassWrite(69,glassRead(base+3));
+  }
+  bool valid=false;Ray dragRay=rayAtPixel(px,int(s[68]));
+  vec3 world=dragPoint(dragRay,fields(56),fields(59),valid);
+  if(pc.event.y!=0)s[70]=valid?1u:0u;
+  if(valid&&s[70]!=0u){
+   if(pc.event.y!=0)store3(65,world);
+   vec3 delta=world-fields(65);store3(50,delta);
+   glassWrite(22,delta.x);glassWrite(23,delta.y);glassWrite(53,delta.z);
+   glassWrite(24,clamp(.5+dot(world-fields(56),fields(62))/(2.*glassRead(69)),0.,1.));
+   if(length(delta)>4.)s[27]=1;
+   if(pc.event.z!=0)s[26]=dragSource;else s[25]=dragSource;
+  }
+ }
+ uint clicked=glassClick(PRESSED,hit);
+ if(clicked>uint(LIMIT))s[THEME]=clicked-uint(LIMIT)-1u;
+ else if(clicked!=0u&&s[27]==0)s[ACTIONID]=clicked;
+ int key=pc.event.x;
+ if(key>=20&&key<=23)s[THEME]=uint(key-20);
+ if(key==25)s[THEME]=(s[THEME]+1u)%4u;
+ if(key==103){s[PRESSED]=0;s[FOCUS]=0;}
+ if(s[FOCUS]>0&&!interactive(int(s[FOCUS])-1))s[FOCUS]=0;
+ if((key==100||key==101)&&countTensors()>0){
+  int d=key==100?1:-1;int total=countTensors();int n=s[FOCUS]>0?int(s[FOCUS])-1:(d==1?total-1:0);
+  for(int j=1;j<=total;j++){int idx=(n+j*d+total)%total;if(interactive(idx)){s[FOCUS]=uint(idx+1);break;}}
+ }
+ if(s[ACTIONID]==0&&key==102)s[ACTIONID]=s[FOCUS];
+ if(s[ACTIONID]==0&&key>=110&&key<=118)for(int j=countTensors()-1;j>=0;j--){
+  if(interactive(j)&&lane(j,3,3)==float(key)){s[ACTIONID]=uint(j+1);break;}
+ }
+ if(s[ACTIONID]>0)s[ACTION]=uint(lane(int(s[ACTIONID])-1,3,0));
+ glassPaletteTick(THEME,REDUCED,MOTION,WEIGHTS,dt);
+ glassAdvanceClock(CLOCK,MOTION,dt);
+}

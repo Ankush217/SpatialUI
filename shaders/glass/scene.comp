@@ -1,0 +1,56 @@
+#version 450
+#include "frame.glsl"
+#include "scene.glsl"
+#include "motion.glsl"
+layout(local_size_x=1) in;
+void main(){
+ if(s[0]==0u){s[0]=1;s[THEME]=s[501];s[REDUCED]=s[502];glassWrite(WEIGHTS+int(s[THEME]),1.);glassWrite(MOTION,1.-float(s[REDUCED]));}
+ float dt=glassDelta();
+ vec2 point=scenePoint(pc.pointer.xy);
+ uint hovered=0;
+ for(int i=nodes()-1;i>=0;i--){
+  if(!enabled(i))continue;
+  int n=node(i);vec4 r=rect(n);
+  if(glassContains(point,r.xy+r.zw*.5,r.zw*.5,corn(n,r.zw*.5))){hovered=uint(i+1);break;}
+ }
+ int themeHit=glassThemeHit(point);
+ if(s[503]!=0&&themeHit>=0)hovered=uint(NODE_MAX+1+themeHit);
+ s[HOVER]=(hovered<=uint(NODE_MAX))?hovered:0u;
+ s[ACTION]=0;
+ uint clicked=glassClick(PRESSED,hovered);
+ if(clicked>uint(NODE_MAX))s[THEME]=clicked-uint(NODE_MAX)-1u;
+ else if(clicked>0u){
+  s[FOCUS]=0;  // pointer need not carry an always-on keyboard focus ring
+  s[ACTION]=s[node(int(clicked)-1)+7];
+  glassWrite(EMPHASIS+int(clicked)-1,1.);
+ }
+ int key=pc.event.x;
+ if(key>=20&&key<=23)s[THEME]=uint(key-20);
+ if(key==25)s[THEME]=(s[THEME]+1u)%4u;
+ if(pc.event.w!=0)s[REDUCED]=1u-s[REDUCED];
+ if(key==103){s[PRESSED]=0;s[FOCUS]=0;}
+ if(s[FOCUS]!=0u&&!enabled(int(s[FOCUS])-1))s[FOCUS]=0;
+ if((key==100||key==101)&&nodes()>0){
+  int d=key==100?1:-1;
+  int start=s[FOCUS]==0u?(d==1?nodes()-1:0):int(s[FOCUS])-1;
+  for(int i=1;i<=nodes();i++){
+   int next=(start+d*i+nodes())%nodes();
+   if(enabled(next)){s[FOCUS]=uint(next+1);break;}
+  }
+ }
+ if(s[ACTION]==0u&&key==102&&s[FOCUS]!=0u){
+  int i=int(s[FOCUS])-1;s[ACTION]=s[node(i)+7];glassWrite(EMPHASIS+i,1.);
+ }
+ if(s[ACTION]==0u&&key>=110&&key<=118)for(int i=nodes()-1;i>=0;i--){
+  if(enabled(i)&&s[node(i)+8]==uint(key)){s[ACTION]=s[node(i)+7];glassWrite(EMPHASIS+i,1.);break;}
+ }
+ for(int i=0;i<nodes();i++){
+  if(s[node(i)]!=BUTTON)continue;
+  uint id=uint(i+1);float target=s[HOVER]==id?.35:0.;
+  if(s[PRESSED]==id&&s[HOVER]==id)target=.84;
+  if(s[FOCUS]==id)target=max(.25,target);
+  glassAnimate(EMPHASIS+i,target,dt,14.);
+ }
+ glassPaletteTick(THEME,REDUCED,MOTION,WEIGHTS,dt);
+ glassAdvanceClock(CLOCK,MOTION,dt);
+}

@@ -1,0 +1,11 @@
+{
+  "name": "spatialui",
+  "version-string": "0.8.0",
+  "dependencies": [
+    "glfw3",
+    "glm",
+    "vulkan-memory-allocator",
+    "freetype",
+    "harfbuzz"
+  ]
+}
