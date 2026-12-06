@@ -53,7 +53,7 @@ int main(int argc,char** argv){
 
   {
    if(!capture.empty()&&(!frameLimit||test))throw std::runtime_error("--capture needs --frames N and cannot be used with --self-test");
-   Runtime app({Runtime::executableDirectory(argv[0]),"SpatialUI | Liquid Glass Calculator","calculator",keyCode,validation,true});
+   Runtime app({Runtime::executableDirectory(argv[0]),"SpatialUI | Liquid Calculator","calculator",keyCode,validation,true});
    auto run=[&](Input e){testing::step(app,e);};
    auto display=[&](){std::string value;auto p=app.state();for(int i=128;i<152&&p[i];i++)value.push_back(p[i]==127?'-':char(p[i]));return value;};
    if(theme>=0)run(Input{20+theme});
@@ -72,8 +72,14 @@ int main(int argc,char** argv){
     if(display()!="1")throw std::runtime_error("Pointer did not hit the 1 key");
     testing::click(app,602,126);
     if(app.state()[1]!=3)throw std::runtime_error("Pointer did not switch to Iris");
+    const auto before=app.state()[59];
+    run(Input{-1,Pointer::none,0,0,.1f});
+    if(app.state()[59]==before)throw std::runtime_error("Liquid clock did not advance");
     run({26});
     if(app.state()[8]!=1u)throw std::runtime_error("Reduced motion did not toggle");
+    const auto frozen=app.state()[59];
+    run(Input{-1,Pointer::none,0,0,.1f});
+    if(app.state()[59]!=frozen)throw std::runtime_error("Liquid clock moved in reduced motion");
     app.resize(640,670);run({});run({});
     if(display()!="1")throw std::runtime_error("Display state lost after resize");
     std::cout<<"PASS: "<<passed<<" GPU arithmetic cases plus pointer input, themes, reduced motion, and resize.\n";

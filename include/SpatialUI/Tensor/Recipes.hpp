@@ -20,6 +20,13 @@ inline Element button(Bounds b,Text title,uint32_t action,Material material=Mate
  set(e,field::caption,float(title));set(e,field::action,float(action));
  set(e,field::role,float(Role::button));set(e,field::pressDepth,2.f);return e;
 }
+// Bounds describes the equatorial extents; depth is an independent semi-axis.
+inline Element glassOrb(Bounds b,float depth,uint32_t action=0){
+ auto e=button(b,0,action,Material::clearGlass);
+ set(e,field::shape,float(Shape::ellipsoid));set(e,field::radius,depth);
+ if(!action)set(e,field::role,float(Role::panel));
+ return e;
+}
 inline Element textField(Scene& scene,Bounds b,std::string_view value,uint32_t action){
  auto e=button(b,scene.text(value),action);
  set(e,field::role,float(Role::textField));set(e,field::align,float(Align::left));return e;

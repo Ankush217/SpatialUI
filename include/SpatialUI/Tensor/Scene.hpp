@@ -1,6 +1,7 @@
 #pragma once
 #include "SpatialUI/Glass/Runtime.hpp"
 #include "SpatialUI/Tensor/ColorField.hpp"
+#include "SpatialUI/Tensor/Vector.hpp"
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -14,8 +15,8 @@ namespace spatialui::tensor {
 using Id=uint32_t;            // 1-based tensor ID; zero is never an element.
 using Text=uint32_t;          // Strongly scoped to this scene; zero means no text.
 enum class Row : uint32_t { transform, geometry, material, input, motion, layout, content, semantics, reserved=semantics };
-enum class Material : uint32_t { glass, neutral, accent, ink, opaque, outline, highContrast, solidColor, clearGlass };
-enum class Shape : uint32_t { rounded, ellipse };
+enum class Material : uint32_t { glass, neutral, accent, ink, opaque, outline, highContrast, solidColor, clearGlass, acrylic, paper, metal, wood, liquid, neon, hologram };
+enum class Shape : uint32_t { rounded, ellipse, vectorPath, ellipsoid };
 enum class Anchor : uint32_t { none, start, center, end };
 enum class Align : uint32_t { left, center, right };
 
@@ -32,14 +33,14 @@ public:
 };
 struct Field {Row row;std::size_t column;};
 namespace field {
-inline constexpr Field x{Row::transform,0},y{Row::transform,1},z{Row::transform,2},yaw{Row::transform,3},pitch{Row::transform,4},roll{Row::transform,5};
+inline constexpr Field x{Row::transform,0},y{Row::transform,1},z{Row::transform,2},yaw{Row::transform,3},pitch{Row::transform,4},roll{Row::transform,5},vectorPath{Row::transform,6},morph{Row::transform,7};
 inline constexpr Field width{Row::geometry,0},height{Row::geometry,1},radius{Row::geometry,2},shape{Row::geometry,3},clipLeft{Row::geometry,4},clipTop{Row::geometry,5},clipRight{Row::geometry,6},clipBottom{Row::geometry,7};
 inline constexpr Field material{Row::material,0},opacity{Row::material,1},red{Row::material,2},green{Row::material,3},blue{Row::material,4},tint{Row::material,5},colorField{Row::material,6},fieldMix{Row::material,7};
 inline constexpr Field action{Row::input,0},enabled{Row::input,1},blocks{Row::input,2},shortcut{Row::input,3},draggable{Row::input,4},retainFocus{Row::input,5},dragPlane{Row::input,6};
 inline constexpr Field offsetX{Row::motion,0},offsetY{Row::motion,1},offsetZ{Row::motion,2},scale{Row::motion,3},response{Row::motion,4},pressDepth{Row::motion,5},fitX{Row::motion,6},fitY{Row::motion,7};
 inline constexpr Field anchorX{Row::layout,0},anchorY{Row::layout,1},padX{Row::layout,2},padY{Row::layout,3},layerDepth{Row::layout,4},layerResponse{Row::layout,5},parent{Row::layout,6},layoutKind{Row::layout,7};
 inline constexpr Field caption{Row::content,0},fontSize{Row::content,1},align{Row::content,2},slot{Row::content,3},columns{Row::content,4},gapX{Row::content,5},gapY{Row::content,6},inset{Row::content,7};
-inline constexpr Field group{Row::semantics,0},tags{Row::semantics,1},role{Row::semantics,2},rows{Row::semantics,3},pinned{Row::semantics,4},minZoom{Row::semantics,5},maxZoom{Row::semantics,6};
+inline constexpr Field group{Row::semantics,0},tags{Row::semantics,1},role{Row::semantics,2},rows{Row::semantics,3},pinned{Row::semantics,4},minZoom{Row::semantics,5},maxZoom{Row::semantics,6},materialDetail{Row::semantics,7};
 }
 inline float get(const Element& e,Field f){return e.at(f.row,f.column);}
 inline Element& set(Element& e,Field f,float v){e.at(f.row,f.column)=v;return e;}
@@ -75,6 +76,7 @@ class Scene {
  std::vector<Element> tensors_;
  std::vector<std::string> text_;
  std::vector<color::Field> colors_;
+ std::vector<vector::Pair> paths_;
  Options options_;
  void validate(const Element&)const;
  static void validateGraph(std::span<const Element>);
@@ -84,6 +86,8 @@ public:
  Id add(const Element&);
  Text text(std::string_view caption);
  color::FieldId colorField(const color::Field&);
+ vector::PathId vectorPath(const vector::Path&);
+ vector::PathId vectorMorph(const vector::Path& from,const vector::Path& to);
  [[nodiscard]] std::vector<Id> query(const Query&)const;
 };
 class TextEngine;

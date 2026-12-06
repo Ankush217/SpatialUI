@@ -12,7 +12,8 @@
 
 namespace spatialui::tensor {
 namespace {
-constexpr std::size_t control=400, input=512, computed=8704, atlas=16384, choreography=12800, colorBase=58880, colorStride=72;
+constexpr std::size_t control=400, input=512, computed=8704, atlas=16384, choreography=12800, colorBase=58880, colorStride=72, pathBase=61184, pathStride=324;
+static_assert(pathBase+vector::maxPaths*pathStride<=65536);
 uint32_t bits(float f){return std::bit_cast<uint32_t>(f);}
 float real(uint32_t x){return std::bit_cast<float>(x);}
 std::size_t ix(Row r,std::size_t c){auto row=static_cast<std::size_t>(r);if(row>=8||c>=8)throw std::out_of_range("Tensor index");return row*8+c;}
@@ -44,6 +45,7 @@ Element::Element(){
  at(Row::transform,0)=430;at(Row::transform,1)=360;
  at(Row::geometry,0)=160;at(Row::geometry,1)=60;at(Row::geometry,2)=16;
  at(Row::material,1)=1;
+ at(Row::semantics,7)=.5f;
  at(Row::input,1)=1;
  at(Row::motion,3)=1;
  at(Row::content,1)=20;at(Row::content,2)=1;
@@ -61,10 +63,13 @@ void Scene::validate(const Element& a)const{
  auto C=[&](std::size_t i){return a.at(Row::content,i);};
  for(int i=0;i<3;i++)if(std::abs(T(i))>3000||std::abs(A(i))>1200)throw std::invalid_argument("Tensor position or motion out of range");
  for(int i=3;i<6;i++)if(std::abs(T(i))>6.284f)throw std::invalid_argument("Tensor rotation out of range");
- if(G(0)<1||G(1)<1||G(0)>5000||G(1)>5000||G(2)<0||G(2)>2500||!whole(G(3),0,1))throw std::invalid_argument("Invalid tensor geometry");
+ if(G(0)<1||G(1)<1||G(0)>5000||G(1)>5000||G(2)<0||G(2)>2500||!whole(G(3),0,float(Shape::ellipsoid)))throw std::invalid_argument("Invalid tensor geometry");
+ if(G(3)==float(Shape::ellipsoid)&&G(2)<1)throw std::invalid_argument("Ellipsoid depth radius must be at least one");
+ if(G(3)==float(Shape::vectorPath)&&(!whole(T(6),1,float(paths_.size()))||T(7)<0||T(7)>1))throw std::invalid_argument("Invalid vector resource or morph");
  if(((G(4)!=0||G(6)!=0)&&(G(4)>=G(6)||G(4)<-5000||G(6)>5000))||
     ((G(5)!=0||G(7)!=0)&&(G(5)>=G(7)||G(5)<-5000||G(7)>5000)))throw std::invalid_argument("Invalid clip lanes");
- if(!whole(M(0),0,float(Material::clearGlass))||M(1)<0||M(1)>1)throw std::invalid_argument("Invalid tensor material");
+ if(!whole(M(0),0,float(Material::hologram))||M(1)<0||M(1)>1)throw std::invalid_argument("Invalid tensor material");
+ if(get(a,field::materialDetail)<0||get(a,field::materialDetail)>1)throw std::invalid_argument("Invalid material detail");
  for(int i=2;i<6;i++)if(M(i)<0||M(i)>1)throw std::invalid_argument("Invalid material tint");
  if(!whole(M(6),0,float(colors_.size()))||M(7)<0||M(7)>1||((M(6)==0)!=(M(7)==0)))throw std::invalid_argument("Invalid color field or mix");
  if(!whole(I(0),0,16777215)||!whole(I(1),0,1)||!whole(I(2),0,1)||!(I(3)==0||whole(I(3),110,118)))throw std::invalid_argument("Invalid tensor input lanes");
@@ -112,6 +117,14 @@ Text Scene::text(std::string_view t){
  validCaption(t);if(text_.size()>=maxText)throw std::length_error("Tensor text resource limit exceeded");
  text_.emplace_back(t);return Text(text_.size());
 }
+vector::PathId Scene::vectorPath(const vector::Path& p){return vectorMorph(p,p);}
+vector::PathId Scene::vectorMorph(const vector::Path& from,const vector::Path& to){
+ vector::validate(from);vector::validate(to);
+ if(from.segments.size()!=to.segments.size()||from.filled!=to.filled)
+  throw std::invalid_argument("Morph paths need the same segment count and fill rule");
+ if(paths_.size()==vector::maxPaths)throw std::length_error("Vector resource budget exceeded");
+ paths_.push_back({from,to});return vector::PathId(paths_.size());
+}
 color::FieldId Scene::colorField(const color::Field& field){
  color::validate(field);
  if(colors_.size()==color::maxFields)throw std::length_error("Color field capacity exceeded");
@@ -154,6 +167,18 @@ Window::Window(glass::Config config,Scene scene):scene_(std::move(scene)),runtim
  setViews(Views{scene_.options_.camera});setFocusShelf({});
  for(color::FieldId id=1;id<=scene_.colors_.size();++id)setColorField(id,scene_.colors_[id-1]);
  for(Text id=1;id<=scene_.text_.size();++id)sendCaption(id,scene_.text_[id-1]);
+ for(std::size_t i=0;i<scene_.paths_.size();++i){
+  const auto& path=scene_.paths_[i];
+  std::array<uint32_t,pathStride> words{};
+  words[0]=uint32_t(path.from.segments.size());words[1]=uint32_t(path.from.filled);
+  words[2]=bits(path.from.stroke);words[3]=bits(path.to.stroke);
+  for(std::size_t k=0;k<path.from.segments.size();++k){
+   const auto a=path.from.segments[k],b=path.to.segments[k];
+   const std::array<float,8> pair{a.start.x,a.start.y,a.end.x,a.end.y,b.start.x,b.start.y,b.end.x,b.end.y};
+   std::transform(pair.begin(),pair.end(),words.begin()+4+k*8,bits);
+  }
+  runtime_.update(pathBase+i*pathStride,words);
+ }
  sendAll(scene_.tensors_);
 }
 Window::~Window()=default;

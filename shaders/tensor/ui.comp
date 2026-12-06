@@ -98,7 +98,8 @@ void main(){
    glassWrite(p+j,x);glassWrite(p+6+j,orientation[0][j]);glassWrite(p+9+j,orientation[1][j]);
   }
   for(int j=0;j<2;j++)glassWrite(p+3+j,snap?size[j]:glassEase(glassRead(p+3+j),size[j],poseDt,lane(laneId,4,4)));
-  glassWrite(p+5,min(lane(laneId,1,2)*sizeScale,min(glassRead(p+3),glassRead(p+4))));
+  float resolvedRadius=lane(laneId,1,2)*sizeScale;
+  glassWrite(p+5,lane(laneId,1,3)>2.5?max(resolvedRadius,.5):min(resolvedRadius,min(glassRead(p+3),glassRead(p+4))));
   s[p+31]=1;
  }
  memoryBarrierBuffer();barrier();

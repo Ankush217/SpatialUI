@@ -146,5 +146,5 @@ void main(){
  putF(56,f(56)*exp(-dt*11.));
  putF(58,f(58)*exp(-dt*3.7));
  glassPaletteTick(1,MOTION,57,60,dt);
- glassAdvanceClock(59,57,dt);
+ if(s[MOTION]==0u)glassAdvanceClock(59,57,dt);
 }

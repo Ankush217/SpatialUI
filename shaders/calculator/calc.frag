@@ -2,6 +2,8 @@
 #define SCENE_QUAL readonly
 #include "common.glsl"
 #include "../glass/material.glsl"
+#include "../glass/liquid.glsl"
+#include "../glass/paper.glsl"
 #include "../glass/typography.glsl"
 layout(location=0) out vec4 result;
 float F(int k){return uintBitsToFloat(s[k]);}
@@ -38,6 +40,63 @@ float word(vec2 p,vec2 start,int kind) {
  }
  return a;
 }
+// The calculator has a specialized renderer. Resample its live backplate
+// before composing labels, rather than warping the keypad or the displayed digits.
+vec3 calcBackplate(vec2 p,vec3 root,vec3 a,vec3 b,float t){
+ vec3 c=backdrop(p,root,a,b,t);
+ float r=(p.y-400.)+.41*(p.x-430.)+39.*sin(p.x*.012+t*.75);
+ c+=a*.22*exp(-pow(r/36.,2.));
+ c+=mix(a,b,.72)*.28*exp(-pow((r+88.+15.*sin(t*.8))/47.,2.));
+ c+=mix(a,vec3(1),.26)*.16*exp(-abs(r-25.)*.067);
+ return c;
+}
+vec3 calcLiquidPane(vec3 behind,vec2 p,vec3 root,vec3 a,vec3 b,float t){
+ vec2 q=p-vec2(430,370),size=vec2(202,292);
+ float d=rounded(q,size,35.);
+ float shadow=rounded(q-vec2(0,18),size+vec2(4,5),39.);
+ behind*=1.-.44*exp(-max(shadow,0.)*.050);
+ if(d>=1.)return behind;
+ float edge=exp(-abs(d)*.10);
+ vec2 bend=liquidFlow(q*.61,t)*16.+normalize(q+vec2(.001))*edge*20.;
+ vec3 sampleColor=calcBackplate(p+bend,root,a,b,t);
+ float rim=max(0.,aa(d)-aa(d+1.65));
+ vec3 water=liquidShade(sampleColor,q*.56,t,mix(a,b,.42)*.42,rim,.76);
+ water+=rim*mix(a,b,smoothstep(-210.,210.,q.x))*.49;
+ return mix(behind,water,aa(d));
+}
+// Sample the moving Liquid body before text is drawn. The flat center
+// uses that original pixel exactly; only the bevel bends and lights it.
+vec3 calcClearKey(vec3 under,vec2 p,vec2 q,vec2 extent,float distance,float h,
+                  vec3 root,vec3 a,vec3 b,float t,bool selected){
+ const float bevel=11.;
+ float depth=-distance;
+ if(depth>=bevel)return under;
+ float radius=min(19.,min(extent.x,extent.y));
+ vec2 grad=vec2(rounded(q+vec2(.5,0),extent,radius)-rounded(q-vec2(.5,0),extent,radius),
+                rounded(q+vec2(0,.5),extent,radius)-rounded(q-vec2(0,.5),extent,radius));
+ vec2 normal=grad/max(length(grad),.001);
+ float curved=1.-smoothstep(0.,bevel,max(depth,0.));
+ vec2 bend=p-normal*(9.+1.5*h)*curved;
+ vec2 reflected=p+normal*12.*curved;
+ vec3 transmission=calcLiquidPane(backdrop(bend,root,a,b,t),bend,root,a,b,t);
+ vec3 reflection=calcLiquidPane(backdrop(reflected,root,a,b,t),reflected,root,a,b,t);
+ vec2 light=vec2(-.58,-.82);
+ if(s[8]==0u&&all(greaterThanEqual(pc.pointer.xy,vec2(0)))&&all(lessThan(pc.pointer.xy,pc.viewport.xy))){
+  vec2 fromPointer=clamp((pc.pointer.xy/pc.viewport.xy-.5)*2.,vec2(-1),vec2(1));
+  light=normalize(mix(light,fromPointer,.59));
+ }
+ float key=pow(max(dot(normal,light),0.),6.);
+ float bounce=pow(max(dot(normal,-light),0.),10.);
+ float fresnel=curved*curved*curved;
+ vec3 surface=mix(under,transmission,smoothstep(0.,.68,curved));
+ surface=mix(surface,reflection,fresnel*(.24+.23*key));
+ float rim=exp(-abs(depth-1.1)*.97)*curved;
+ surface=mix(surface,vec3(.90,.97,1.),rim*(.18+.72*key+.32*bounce+.18*h));
+ // Distinguish a pending operator without filling in the key.
+ vec3 accent=mix(a,b,.23);
+ float etch=exp(-abs(depth-1.7)*1.23)*(selected?.61:.16);
+ return mix(surface,mix(accent,vec3(.92,.98,1.),.32),etch);
+}
 void main(){
  vec2 p=scenePoint(gl_FragCoord.xy);float y=p.y;float motion=F(57);
  float t=F(59);
@@ -46,7 +105,7 @@ void main(){
  c*=1.-.24*smoothstep(.18,.8,length((p-design*.5)/design));
  float glint=fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5453)-.5;
  c+=glint*.021;
- c=glassPane(c,p,vec2(430.,370.),vec2(202,292),35.,root,a,b,t);
+ c=calcLiquidPane(c,p,root,a,b,t);
  float icon=rounded(p-vec2(266,124),vec2(12,12),5.);
  if(icon<2.){
   float j=aa(icon);c=mix(c,mix(a,b,smoothstep(256.,279.,p.x))*.68,j);
@@ -58,7 +117,9 @@ void main(){
  c=glassSwatches(c,p,60);
  float screen=rounded(p-vec2(430,226.5),vec2(176,73.5),24.);
  if(screen<1.){
-  vec3 scr=mix(c,root*.55+vec3(.01,.018,.035),.65);
+  vec2 displayLocal=p-vec2(430,226.5);
+  vec3 displayWater=calcBackplate(p+9.*liquidFlow(displayLocal*.61,t),root,a,b,t);
+  vec3 scr=mix(displayWater,root*.48+vec3(.014,.02,.033),.80);
   scr+=a*.065*gl((p-vec2(560,188))/vec2(216,105));
   scr+=vec3(.072,.078,.092)*(aa(screen)-aa(screen+1.));
   c=mix(c,scr,aa(screen));
@@ -75,13 +136,16 @@ void main(){
  int col=int(floor((p.x-246.)/92.)), row=int(floor((p.y-307.5)/67.));
  if(col>=0&&col<4&&row>=0&&row<5){
   int i=row*4+col;float h=F(32+i);vec2 v=p-keyCenter(i);
-  bool op=col==3;bool eq=i==19;bool helper=i<3;bool selected=op&&s[2]==uint(i);
+  bool op=col==3;bool eq=i==19;bool selected=op&&s[2]==uint(i);
   vec2 extent=vec2(40,28)-vec2(2.6,2.0)*h*motion;
   float d=rounded(v,extent,19.);
-  c*=1.-.16*exp(-max(rounded(v-vec2(0,3),extent,20.),0.)*.170);
+  // A small cast shadow outside the lens; never shade its clear center.
+  if(d>0.)c*=1.-.13*exp(-max(rounded(v-vec2(0,3),extent,20.),0.)*.188)*smoothstep(0.,1.5,d);
   if(d<1.){
-   c=mix(c,glassButton(c,a,b,v,d,h,op,eq,selected,helper),aa(d));
-   vec3 fg=eq?vec3(.063,.079,.158):vec3(.96,.973,1);
+   vec3 surface=eq?paperShade(v,d,vec3(.94,.89,.78)-vec3(.037)*h,.60):
+                   calcClearKey(c,p,v,extent,d,h,root,a,b,t,selected);
+   c=mix(c,surface,aa(d));
+   vec3 fg=dot(c,vec3(.2126,.7152,.0722))>.56?vec3(.048,.064,.11):vec3(.96,.973,1);
    float txt=shortText(p,keyCenter(i)+vec2(0,7.5+h*motion*1.2),lab[i],(i==0||i==17)?2:1,op?29.:i==0?16.:24.,0.,1);
    c=mix(c,fg,txt);
   }

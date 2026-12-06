@@ -88,8 +88,13 @@ assets beside the program. You do not need to install SpatialUI globally.
 | Back Shelf | `shelf/SpatialShelfLab` | **1/2** browse depth, **3** compares two versions, **4** restacks. |
 | Document | `document/SpatialDocument` | Click to edit, Enter for a new line; Ctrl+B/I/U and Ctrl+Z. |
 | Timeline | `timeline/SpatialTimeline` | Inspect the depth stacks and clip color fields. Audio levels are illustrative. |
-| Calculator | `calculator/SpatialCalculator` | Try the themed calculator built with the Glass toolkit. |
+| Calculator | `calculator/SpatialCalculator` | Try the calculator with a flowing Liquid body, Clear Glass keys, and a Paper equals key. |
 | Studio | `studio/SpatialStudio` | Inspect widgets and interactions in the toolkit demo. |
+| Material Lab | `materials/SpatialMaterialLab` | Compare acrylic, paper, metal, wood, liquid, neon, hologram, and Clear Glass. |
+| Motion Lab | `motion/SpatialMotionLab` | Move vector art and turn a liquid button into a ready-gated screen transition. |
+| PRISM | `prism/SpatialPrism` | Activate the volumetric lens and retarget its orbiting glass satellites. |
+| POSTMARK | `film/SpatialVectorFilm` | Watch a 45-second vector short with timed speech bubbles. |
+| The Quiet Pond | `illustration/SpatialPondFilm` | Try the [optional SVG animation player](docs/illustrated-film.md). |
 
 ## 4. Run the tests
 
@@ -187,3 +192,8 @@ fonts retain the SIL Open Font License 1.1. Their credits and license texts
 are listed in [Third-party notices](THIRD-PARTY-NOTICES.md).
 
 - [Clear Glass: live optics for Tensor panels and buttons](docs/clear-glass.md)
+- [Tensor material library](docs/tensor-materials.md)
+- [Vector drawings and ready-gated motion](docs/motion-lab.md)
+- [PRISM: volumetric glass and multi-stage transitions](docs/prism.md)
+- [Vector films: build and export a short](docs/vector-film.md)
+- [Illustrated films: original SVG art, rigging, and export](docs/illustrated-film.md)
