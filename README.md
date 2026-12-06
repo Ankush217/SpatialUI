@@ -185,3 +185,5 @@ For the first push, see [Publishing to GitHub](docs/first-push.md).
 SpatialUI's own code is licensed under [Apache-2.0](LICENSE). The bundled
 fonts retain the SIL Open Font License 1.1. Their credits and license texts
 are listed in [Third-party notices](THIRD-PARTY-NOTICES.md).
+
+- [Clear Glass: live optics for Tensor panels and buttons](docs/clear-glass.md)
