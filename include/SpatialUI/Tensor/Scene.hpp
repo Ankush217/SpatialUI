@@ -16,7 +16,7 @@ namespace spatialui::tensor {
 using Id=uint32_t;            // 1-based tensor ID; zero is never an element.
 using Text=uint32_t;          // Strongly scoped to this scene; zero means no text.
 enum class Row : uint32_t { transform, geometry, material, input, motion, layout, content, semantics, reserved=semantics };
-enum class Material : uint32_t { glass, neutral, accent, ink, opaque, outline, highContrast, solidColor, clearGlass, acrylic, paper, metal, wood, liquid, neon, hologram, viewport3D };
+enum class Material : uint32_t { glass, neutral, accent, ink, opaque, outline, highContrast, solidColor, clearGlass, acrylic, paper, metal, wood, liquid, neon, hologram, viewport3D, liquidGlass, woodLight, woodDark=wood };
 enum class Shape : uint32_t { rounded, ellipse, vectorPath, ellipsoid };
 enum class Anchor : uint32_t { none, start, center, end };
 enum class Align : uint32_t { left, center, right };
@@ -71,7 +71,7 @@ struct Shelf {uint32_t group;float lift=100,backgroundOpacity=.52f,response=14.f
 struct FieldEdit {Id id;Field field;float value;};
 enum class RayTracing {off, sceneControlled, always};
 // Flags are orthogonal. With no lights and RT off, rendering is unchanged.
-enum SurfaceLighting : uint32_t {rayGeometry=1, unlit=2, rayMirror=4};
+enum SurfaceLighting : uint32_t {rayGeometry=1, unlit=2, rayMirror=4, softShadow=8};
 using LightId=uint32_t;
 struct Light {
  float x=430,y=210,z=220; // World-space tensor layout units. +Z faces the default camera.

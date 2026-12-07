@@ -88,7 +88,9 @@ assets beside the program. You do not need to install SpatialUI globally.
 | Timeline | `timeline/SpatialTimeline` | Move and rename a clip, then expand and collapse its track without losing focus. [Workflow](docs/timeline-0.6.md). |
 | Calculator | `calculator/SpatialCalculator` | Try the calculator with a flowing Liquid body, Clear Glass keys, and a Paper equals key. |
 | Studio | `studio/SpatialStudio` | Press **6** for authored vs. resolved tensors, pick reasons, and frame diagnostics. [Inspector](docs/studio.md#inspector). |
-| Material Lab | `materials/SpatialMaterialLab` | Compare acrylic, paper, metal, wood, liquid, neon, hologram, and Clear Glass. |
+| Material Lab | `materials/SpatialMaterialLab` | Compare acrylic, paper, metal, wood, liquid, neon, hologram, and Clear Glass. Use `--wood` for four light/dark flat and textured-mesh samples. |
+| Wooden Start Button | `materials/SpatialWoodButton` | Press a textured wooden mesh into a graphite mount, viewed straight from above. |
+| Liquid Glass Lab | `liquid-glass/SpatialLiquidGlassLab` | Interact with the [frosted and spectral glass control board](docs/liquid-glass.md), built from native tensors. |
 | Lighting Lab | `lighting/SpatialLightingLab` | Move a point light, compare UI shadows and reflections, and try opt-in `--hardware-rt`. |
 | ORBIT Model Workbench | `viewport/SpatialViewport3D` | Orbit, relight, and play rigged glTF or FBX assets inside a tensor. |
 | Motion Lab | `motion/SpatialMotionLab` | Move vector art and turn a liquid button into a ready-gated screen transition. |

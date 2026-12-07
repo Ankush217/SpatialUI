@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -63,7 +64,8 @@ private:
  std::unique_ptr<detail::ViewportRayTrace> viewportRT;
  bool rayQueryEnabled=false,rayGeometryDirty=false;
  unsigned rayPoseDirty=0;
- VkPipeline viewportRTpipeline{},uiRTraster{};
+ VkPipeline viewportRTpipeline{},uiRTraster{},liquidRaster{},liquidRTraster{};
+ bool liquidRTUnavailable=false;
  std::unique_ptr<detail::UiRayTrace> uiRT;
  bool useUiHardware=false;
  unsigned viewportSlots=0;std::size_t viewportWords=0;
@@ -164,6 +166,9 @@ private:
   if(raster)vkDestroyPipeline(device,raster,nullptr);
   if(uiRTraster)vkDestroyPipeline(device,uiRTraster,nullptr);
   uiRTraster={};
+  if(liquidRaster)vkDestroyPipeline(device,liquidRaster,nullptr);
+  if(liquidRTraster)vkDestroyPipeline(device,liquidRTraster,nullptr);
+  liquidRaster={};liquidRTraster={};
   if(pass)vkDestroyRenderPass(device,pass,nullptr);
   if(chain)vkDestroySwapchainKHR(device,chain,nullptr);
   if(offscreenImage)vkDestroyImage(device,offscreenImage,nullptr);
@@ -594,6 +599,18 @@ public:
     throw std::runtime_error("Surface does not support capturing a standard RGBA frame");
    if(!readback.handle)makeBuffer(readback,VkDeviceSize(extent.width)*extent.height*4,VK_BUFFER_USAGE_TRANSFER_DST_BIT);
   }
+  const bool liquid=usesLiquidEffects();
+  if(liquid&&uiHardwareRayTracingActive()&&!liquidRTraster){
+   try{graphics("ui-liquid-rt.frag.spv",liquidRTraster);}
+   catch(const std::exception& e){
+    if(liquidRTraster)vkDestroyPipeline(device,liquidRTraster,nullptr);
+    liquidRTraster={};liquidRTUnavailable=true;
+    std::cerr<<"Liquid Glass hardware rays unavailable: "<<e.what()<<'\n';
+   }
+  }
+  const bool uiRays=uiHardwareRayTracingActive();
+  if(liquid&&!uiRays&&!liquidRaster)graphics("ui-liquid.frag.spv",liquidRaster);
+  const VkPipeline surfacePass=liquid?(uiRays?liquidRTraster:liquidRaster):(uiRays?uiRTraster:raster);
   uint32_t image=0;VkResult ac=config.offscreen?VK_SUCCESS:vkAcquireNextImageKHR(device,chain,UINT64_MAX,acquire,VK_NULL_HANDLE,&image);
   if(ac==VK_ERROR_OUT_OF_DATE_KHR){dirty=true;return false;}
   if(ac!=VK_SUBOPTIMAL_KHR)check(ac,"Acquire window image");
@@ -620,7 +637,6 @@ public:
   f.pointer[2]=(format==VK_FORMAT_B8G8R8A8_SRGB||format==VK_FORMAT_R8G8B8A8_SRGB)?1.f:0.f;
   f.outputColor[0]=(hdrOutput||offscreenPQ)?1.f:0.f;
   f.outputColor[1]=config.referenceWhiteNits;f.outputColor[2]=config.peakNits;
-  const bool uiRays=uiHardwareRayTracingActive();
   f.outputColor[3]=uiRays?1.f:0.f;
   check(vkResetFences(device,1,&ready),"Reset frame fence");check(vkResetCommandBuffer(cmd,0),"Reset commands");
   VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};bi.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -648,7 +664,7 @@ public:
   vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT|VK_PIPELINE_STAGE_HOST_BIT,0,1,&m,0,nullptr,0,nullptr);
   VkClearValue clear{};clear.color.float32[3]=1.f;
   VkRenderPassBeginInfo pi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};pi.renderPass=pass;pi.framebuffer=framebuffers[image];pi.renderArea.extent=extent;pi.clearValueCount=1;pi.pClearValues=&clear;
-  vkCmdBeginRenderPass(cmd,&pi,VK_SUBPASS_CONTENTS_INLINE);vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,uiRays?uiRTraster:raster);
+  vkCmdBeginRenderPass(cmd,&pi,VK_SUBPASS_CONTENTS_INLINE);vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,surfacePass);
   vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,0,1,&set,0,nullptr);
   VkViewport vp{0,0,float(extent.width),float(extent.height),0,1};VkRect2D sc{{0,0},extent};
   vkCmdSetViewport(cmd,0,1,&vp);vkCmdSetScissor(cmd,0,1,&sc);vkCmdDraw(cmd,3,1,0,0);vkCmdEndRenderPass(cmd);
@@ -697,7 +713,21 @@ public:
   return true;
  }
  bool viewportRayTracingActive()const{return bool(viewportRT);}
- bool uiHardwareRayTracingAvailable()const{return bool(uiRT)&&uiRTraster!=VK_NULL_HANDLE;}
+ // Only glass/shadow scenes pay for the enhanced optical pipeline. The
+ // authored rows are host-written; this selection needs no GPU readback.
+ bool usesLiquidEffects()const{
+  if(config.shaderSet!="tensor"||!data.ptr)return false;
+  const auto* words=static_cast<const uint32_t*>(data.ptr);
+  for(unsigned i=0;i<std::min(words[400],128u);++i){
+   const auto* tensor=words+512+64*i;
+   const auto flags=std::bit_cast<float>(tensor[31]);
+   if(tensor[16]==std::bit_cast<uint32_t>(17.f)||(flags>=8.f&&flags<=15.f))return true;
+  }
+  return false;
+ }
+ bool uiHardwareRayTracingAvailable()const{
+  return bool(uiRT)&&uiRTraster!=VK_NULL_HANDLE&&(!liquidRTUnavailable||!usesLiquidEffects());
+ }
  bool uiHardwareRayTracingActive()const{
   return useUiHardware&&uiHardwareRayTracingAvailable()&&static_cast<const uint32_t*>(data.ptr)[uiRayPolicy]!=0u;
  }

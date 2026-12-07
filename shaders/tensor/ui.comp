@@ -70,6 +70,7 @@ vec4 tensorBounds(int i,int view,mat3 camera){
   if(shape>.5&&shape<1.5)halves*=1.+1./max(.005,min(halves.x,halves.y));
   radius=abs(axes[0].xy)*(halves.x+margin)+abs(axes[1].xy)*(halves.y+margin);
  }
+ if(hasSoftShadow(i))radius+=vec2(64.);
  vec2 size=pc.viewport.xy,origin=vec2(0.);
  bool split=view!=2&&s[411]!=0u;
  if(split){
@@ -104,6 +105,15 @@ void writeRayBox(int i,int count){
  store3(box,center-radius);
  store3(box+3,center+radius);
 }
+// Analytic damped spring. Integrating the closed form keeps fast clicks
+// interruptible and stable even if the application drops a frame.
+vec2 dropletSpring(vec2 state,float goal,float dt){
+ float damping=goal>0.?24.:13.,frequency=goal>0.?24.:23.;
+ float x=state.x-goal,b=(state.y+damping*x)/frequency;
+ float sinT=sin(frequency*dt),cosT=cos(frequency*dt);
+ float e=exp(-damping*dt),v=x*cosT+b*sinT;
+ return vec2(goal+e*v,e*(frequency*(-x*sinT+b*cosT)-damping*v));
+}
 void main(){
  int i=int(gl_LocalInvocationIndex);float dt=glassDelta();
  if(i==0){
@@ -126,7 +136,16 @@ void main(){
   glassWrite(p+15,strength);
   Target target=targetOf(laneId);
   vec3 xyz=vec3(target.point,lane(laneId,0,2)+lane(laneId,4,2));
-  xyz.z-=lane(laneId,4,5)*strength*glassRead(MOTION);
+  bool droplet=int(lane(laneId,2,0))==MAT_LIQUID_GLASS;
+  bool dropMotion=droplet&&s[REDUCED]==0u&&interactive(laneId);
+  // Reflect release immediately, even before the input pass clears PRESSED.
+  float dropGoal=dropMotion&&s[PRESSED]==id&&pc.event.z==0?1.:0.;
+  vec2 drop=dropMotion?dropletSpring(vec2(glassRead(p+DROP_TRAVEL),glassRead(p+DROP_VELOCITY)),dropGoal,dt):vec2(0);
+  if(abs(drop.x-dropGoal)<.0001&&abs(drop.y)<.002)drop=vec2(dropGoal,0.);
+  float flash=dropMotion?glassEase(glassRead(p+DROP_GLINT),dropGoal,dt,dropGoal>0.?37.:22.):0.;
+  if(flash<.001)flash=0.;
+  glassWrite(p+DROP_TRAVEL,drop.x);glassWrite(p+DROP_VELOCITY,drop.y);glassWrite(p+DROP_GLINT,flash);
+  if(!droplet)xyz.z-=lane(laneId,4,5)*strength*glassRead(MOTION);
   float sizeScale=lane(laneId,4,3);
   vec2 size=target.size*.5;
   vec3 angles=triple(laneId,0,3);
@@ -148,12 +167,19 @@ void main(){
   float layer=snapLayer?lane(laneId,5,4):glassEase(glassRead(p+16),lane(laneId,5,4),poseDt,depthResponse);
   glassWrite(p+16,layer);
   for(int j=0;j<3;j++){
-   float old=j==2?glassRead(p+17):glassRead(p+j);
+   float old=j==2?glassRead(p+17):glassRead(p+DROP_BASE_CENTER+j);
    float x=snap?xyz[j]:glassEase(old,xyz[j],poseDt,lane(laneId,4,4));
    if(j==2){glassWrite(p+17,x);x+=layer+glassRead(p+21);}
+   glassWrite(p+DROP_BASE_CENTER+j,x);
+   if(j==1)x+=drop.x*clamp(size.y*.13,2.8,5.6);
+   if(j==2)x-=drop.x*(8.+max(0.,lane(laneId,4,5)));
    glassWrite(p+j,x);glassWrite(p+6+j,orientation[0][j]);glassWrite(p+9+j,orientation[1][j]);
   }
-  for(int j=0;j<2;j++)glassWrite(p+3+j,snap?size[j]:glassEase(glassRead(p+3+j),size[j],poseDt,lane(laneId,4,4)));
+  for(int j=0;j<2;j++){
+   float halfSpan=snap?size[j]:glassEase(glassRead(p+DROP_BASE_SIZE+j),size[j],poseDt,lane(laneId,4,4));
+   glassWrite(p+DROP_BASE_SIZE+j,halfSpan);
+   glassWrite(p+3+j,halfSpan*(1.+drop.x*(j==0?.085:-.082)));
+  }
   float resolvedRadius=lane(laneId,1,2)*sizeScale;
   glassWrite(p+5,lane(laneId,1,3)>2.5?max(resolvedRadius,.5):min(resolvedRadius,min(glassRead(p+3),glassRead(p+4))));
   s[p+31]=1;
@@ -179,6 +205,11 @@ void main(){
   }
  }
  if(i!=0)return;
+ s[LIQUID_GLASS_PRESENT]=0;
+ for(int j=0;j<total;j++)if(hasSoftShadow(j)&&lane(j,2,1)>.005){
+  s[LIQUID_GLASS_PRESENT]=1;
+  break;
+ }
  if(sceneRays()){
   for(int word=0;word<4;++word){
    uint mask=0u;
@@ -196,13 +227,13 @@ void main(){
  bool same=distance(px,vec2(glassRead(37),glassRead(38)))<=9.&&int(s[39])==lens;
  int last=same?int(s[35])-1:-1;
  Intersection old=Intersection(MISS,vec2(0),0);
- if(interactive(last))old=visibleSurface(last,px,lens,ray,hud);
+ if(interactive(last))old=visibleInputSurface(last,px,lens,ray,hud);
  if(old.depth==MISS||old.distance>0.)last=-1;
  for(int n=0;n<countTensors();n++){
   bool canClick=interactive(n);
   bool blocks=lane(n,3,2)>0.&&lane(n,2,1)>.005;
   if(!canClick&&!blocks)continue;
-  Intersection touch=visibleSurface(n,px,lens,ray,hud);
+  Intersection touch=visibleInputSurface(n,px,lens,ray,hud);
   if(touch.depth==MISS||touch.distance>0.)continue;
   candidates++;
   if(precedes(touch.depth,n,depth,front)){
@@ -234,7 +265,7 @@ void main(){
    int n=int(hit)-1,slot=viewportSlot(n),head=slot*64;
    ivec2 dims=viewportSize(slot);
    if(min(dims.x,dims.y)>0){
-    Intersection h=visibleSurface(n,px,lens,ray,hud);
+    Intersection h=visibleInputSurface(n,px,lens,ray,hud);
     VPRay r=viewportRay(head,viewportUV(n,h.uv),dims);
     VPHit picked=viewportTrace(head,r,vpFloor(head,r),false);
     if(picked.tri>=0){
@@ -250,7 +281,7 @@ void main(){
  if(pc.event.x==122&&first>=0&&theme<0){
   if(last<0){for(int n=0;n<countTensors();n++){
    if(n==first||!interactive(n))continue;
-   Intersection touch=visibleSurface(n,px,lens,ray,hud);
+   Intersection touch=visibleInputSurface(n,px,lens,ray,hud);
    if(touch.depth!=MISS&&touch.distance<=0.&&precedes(touch.depth,n,nextDepth,next)){next=n;nextDepth=touch.depth;}
   }}
   int chosen=next<0?first:next;
@@ -291,6 +322,15 @@ void main(){
    glassWrite(24,clamp(.5+dot(world-fields(56),fields(62))/(2.*glassRead(69)),0.,1.));
    if(length(delta)>4.)s[27]=1;
    if(pc.event.z!=0)s[26]=dragSource;else s[25]=dragSource;
+  }
+ }
+ // Seed the light on pointer-down, and some momentum for a tap shorter
+ // than one rendered frame. The next solver tick takes over the spring.
+ if(pc.event.y!=0&&s[REDUCED]==0u&&hit>0u&&hit<=uint(LIMIT)&&interactive(int(hit)-1)){
+  int n=int(hit)-1,at=solvedAt(n);
+  if(int(lane(n,2,0))==MAT_LIQUID_GLASS){
+   glassWrite(at+DROP_VELOCITY,max(glassRead(at+DROP_VELOCITY),7.));
+   glassWrite(at+DROP_GLINT,max(glassRead(at+DROP_GLINT),.72));
   }
  }
  uint clicked=glassClick(PRESSED,hit);

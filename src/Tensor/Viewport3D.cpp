@@ -70,7 +70,7 @@ Orbit fit(const Model& model){
 }
 void validate(const Settings& s,const Model& m){
  if(!finite(s.camera.target)||!finite(s.camera.yaw)||!finite(s.camera.pitch)||!finite(s.camera.distance)||
-    std::abs(s.camera.pitch)>1.53f||s.camera.distance<.02f||s.camera.distance>100000||
+    std::abs(s.camera.pitch)>1.5707964f||s.camera.distance<.02f||s.camera.distance>100000||
     !(s.camera.fov>=15&&s.camera.fov<=115)||!color(s.sky)||!color(s.ground)||!finite(s.floorHeight)||
     std::abs(s.floorHeight)>=100000||!(s.ambient>=0&&s.ambient<=2)||!(s.exposure>=.05f&&s.exposure<=8)||s.resolution<64||
     s.resolution>maxPixels||s.selectedPart>m.parts.size()||s.lights.size()>4)

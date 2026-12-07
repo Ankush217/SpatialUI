@@ -2,7 +2,7 @@
 #include "../glass/paper.glsl"
 // Stable public Material IDs (see Tensor/Scene.hpp).
 const int MAT_CLEAR=8, MAT_ACRYLIC=9, MAT_PAPER=10, MAT_METAL=11,
- MAT_WOOD=12, MAT_LIQUID=13, MAT_NEON=14, MAT_HOLOGRAM=15;
+ MAT_WOOD=12, MAT_LIQUID=13, MAT_NEON=14, MAT_HOLOGRAM=15, MAT_WOOD_LIGHT=18;
 
 vec2 materialLight(){
  vec2 light=vec2(-.52,-.85);
@@ -35,17 +35,21 @@ vec3 materialSurface(int kind,vec3 sampled,vec2 q,float d,vec3 tint,float amount
   c+=vec3(.39,.39,.36)*sweep+vec3(streak*.095*strength);
   c=mix(c,c*mix(vec3(.45),.53+tint*.9,amount),amount*.66);
   c=mix(c,vec3(.83,.88,.94),rim*.64);
- }else if(kind==MAT_WOOD){
-  // Warped longitudinal growth rings and a small curved knot.
-  float warp=materialNoise(q*vec2(.013,.043))*16.+sin(q.x*.038)*3.5;
-  float knot=length((q-vec2(33,-12))*vec2(.44,1.42));
-  float curve=8.*exp(-knot*.032)*sin(knot*.18);
-  float fiber=.5+.5*sin((q.y+warp+curve)*(.63+.3*detail));
-  float pores=materialNoise(q*vec2(.05,.89));
-  vec3 dark=mix(vec3(.25,.095,.047),tint*.48,amount);
-  vec3 light=mix(vec3(.69,.39,.18),tint*.92,amount);
-  c=mix(dark,light,pow(fiber,.54))*(.89+.22*pores);
-  c+=vec3(.085,.045,.021)*rim;
+ }else if(kind==MAT_WOOD||kind==MAT_WOOD_LIGHT){
+  // Broad cathedral figure plus fine longitudinal pores, without a fake bevel.
+  bool pale=kind==MAT_WOOD_LIGHT;
+  vec2 knot=q-(pale?vec2(31,-11):vec2(-37,9));
+  float r=length(knot*vec2(.22,1.0));
+  float arch=11.*exp(-r*.034)*cos(r*.10);
+  float wave=3.1*sin(q.x*.024+q.y*.045)+1.9*sin(q.x*.057-q.y*.075);
+  float phase=(q.y+wave+arch)*(.42+.23*detail);
+  phase+=.49*sin(q.y*.183+q.x*.011);
+  float ring=pow(.5+.5*sin(phase),3.7);
+  float pores=materialNoise(q*vec2(.12,.91));
+  float tone=clamp(.83-ring*.59+(.55-pores)*.26,0.,1.);
+  vec3 dark=mix(pale?vec3(.63,.429,.24):vec3(.26,.107,.055),tint*.48,amount);
+  vec3 light=mix(pale?vec3(.89,.72,.48):vec3(.57,.32,.16),tint*.92,amount);
+  c=mix(dark,light,tone);
  }else if(kind==MAT_LIQUID){
   c=liquidShade(sampled,q,t,mix(vec3(.09,.53,.72),tint,amount),rim,detail);
  }else if(kind==MAT_NEON){

@@ -10,7 +10,8 @@ vec3 vnormalize(vec3 p,vec3 fallback){float n=length(p);return n>1e-7?p/n:fallba
 VPRay viewportRay(int head,vec2 uv,ivec2 dims){
  float yaw=vf(head+7),pitch=vf(head+8),dist=vf(head+9);
  vec3 arm=vec3(cos(pitch)*sin(yaw),sin(pitch),cos(pitch)*cos(yaw));
- vec3 fw=-arm,right=normalize(cross(fw,vec3(0,1,0))),up=cross(right,fw);
+ // Keep the camera roll and basis defined when looking straight down or up.
+ vec3 fw=-arm,right=vec3(cos(yaw),0,-sin(yaw)),up=cross(right,fw);
  vec2 ndc=(uv*2.-1.)*vec2(float(dims.x)/float(dims.y),-1.)*vf(head+10);
  return VPRay(v3(head+4)+arm*dist,normalize(fw+right*ndc.x+up*ndc.y));
 }

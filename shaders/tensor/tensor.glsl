@@ -1,11 +1,19 @@
 const int AUTH=512, SOLVED=8704, TEXT_ATLAS=16384, LIMIT=128, TEXT_LIMIT=128;
 // Read-only result block; drag scratch occupies words 50–70.
 const int PICK_DIAGNOSTICS=432;
+const int MAT_LIQUID_GLASS=17, LIQUID_GLASS_PRESENT=13294;
+// Resolved droplet state: travel, velocity, glint, then the un-deformed
+// half-size and world center. Geometry and ray tracing see the deformed
+// surface; input retains the nominal footprint through press and release.
+const int DROP_TRAVEL=23,DROP_VELOCITY=24,DROP_GLINT=25,DROP_BASE_SIZE=26,DROP_BASE_CENTER=28;
 const int HOVER=4, PRESSED=5, FOCUS=6, ACTION=7, ACTIONID=8, THEME=9, REDUCED=10, MOTION=11, WEIGHTS=12, CLOCK=16;
 const float MISS=-1e7;
 int countTensors(){return min(int(s[400]),LIMIT);}
 int solvedAt(int i){return SOLVED+i*32;}
 float lane(int i,int row,int col){return glassRead(AUTH+64*i+8*row+col);}
+bool hasSoftShadow(int i){
+ return int(lane(i,2,0))==MAT_LIQUID_GLASS||(uint(lane(i,3,7))&8u)!=0u;
+}
 vec3 triple(int i,int row,int col){return vec3(lane(i,row,col),lane(i,row,col+1),lane(i,row,col+2));}
 vec3 fields(int p){return vec3(glassRead(p),glassRead(p+1),glassRead(p+2));}
 bool interactive(int i){return i>=0&&i<countTensors()&&lane(i,3,0)>0.&&lane(i,3,1)>0.&&lane(i,2,1)>.005&&(s[422]==0u||uint(lane(i,7,0))+1u==s[422]);}
@@ -72,10 +80,9 @@ mat3 tensorAxes(int at){
 vec3 ellipsoidRadii(int at){
  return max(vec3(glassRead(at+3),glassRead(at+4),glassRead(at+5)),vec3(.5));
 }
-Intersection ellipsoidAt(int at,Ray ray){
+Intersection ellipsoidAt(int at,Ray ray,vec3 center,vec3 radii){
  mat3 inverseAxes=transpose(tensorAxes(at));
- vec3 radii=ellipsoidRadii(at);
- vec3 o=inverseAxes*(ray.origin-fields(at))/radii;
+ vec3 o=inverseAxes*(ray.origin-center)/radii;
  vec3 v=(inverseAxes*ray.towardViewer)/radii;
  float a=dot(v,v),mid=-dot(o,v)/a;
  vec3 nearAxis=o+v*mid;
@@ -84,27 +91,32 @@ Intersection ellipsoidAt(int at,Ray ray){
  if(edge>1.)return Intersection(MISS,vec2(0),0);
  float front=mid+sqrt(max(1.-radial,0.)/a);
  if(abs(front)>1600.)return Intersection(MISS,vec2(0),0);
- return Intersection(front,(inverseAxes*(ray.origin+ray.towardViewer*front-fields(at))).xy,edge);
+ return Intersection(front,(inverseAxes*(ray.origin+ray.towardViewer*front-center)).xy,edge);
 }
-Intersection surfaceAt(int i,Ray ray){
+Intersection surfaceAtMode(int i,Ray ray,bool inputFootprint){
  int p=solvedAt(i);
- if(lane(i,1,3)>2.5)return ellipsoidAt(p,ray);
+ bool nominal=inputFootprint&&abs(glassRead(p+DROP_TRAVEL))>.0001;
+ vec3 center=fields(nominal?p+DROP_BASE_CENTER:p);
+ vec2 size=vec2(glassRead(nominal?p+DROP_BASE_SIZE:p+3),
+                glassRead(nominal?p+DROP_BASE_SIZE+1:p+4));
+ float radius=nominal?lane(i,1,2)*lane(i,4,3):glassRead(p+5);
+ if(lane(i,1,3)>2.5)return ellipsoidAt(p,ray,center,max(vec3(size,radius),vec3(.5)));
  vec3 right=fields(p+6),down=fields(p+9),normal=cross(right,down);
  float face=dot(normal,ray.towardViewer);
  if(abs(face)<.018)return Intersection(MISS,vec2(0),0);
- vec3 center=fields(p);float depth=dot(center-ray.origin,normal)/face;
+ float depth=dot(center-ray.origin,normal)/face;
  if(abs(depth)>1600.)return Intersection(MISS,vec2(0),0);
  vec3 relative=ray.origin+ray.towardViewer*depth-center;
  vec2 local=vec2(dot(relative,right),dot(relative,down));
- vec2 size=vec2(glassRead(p+3),glassRead(p+4));
  float shape=lane(i,1,3);
  float d=shape>1.5?vectorDistance(i,local,size):
-   shape>.5?(length(local/size)-1.)*min(size.x,size.y):rounded(local,size,glassRead(p+5));
+   shape>.5?(length(local/size)-1.)*min(size.x,size.y):rounded(local,size,min(radius,min(size.x,size.y)));
  return Intersection(depth,local,d);
 }
+Intersection surfaceAt(int i,Ray ray){return surfaceAtMode(i,ray,false);}
 bool nearer(float a,float b){return a>=b-.0001;}
 
-Intersection visibleSurface(int i,vec2 px,int lens,Ray world,Ray hud){
+Intersection visibleSurfaceMode(int i,vec2 px,int lens,Ray world,Ray hud,bool inputFootprint){
  int view=isPinned(i)?2:lens;
  if(!shownAt(i,view))return Intersection(MISS,vec2(0),0);
  float left=lane(i,1,4),top=lane(i,1,5),right=lane(i,1,6),bottom=lane(i,1,7);
@@ -115,10 +127,16 @@ Intersection visibleSurface(int i,vec2 px,int lens,Ray world,Ray hud){
      (clipY&&(p.y<top||p.y>=bottom)))return Intersection(MISS,vec2(0),0);
  }
  Ray ray=view==2?hud:world;
- Intersection h=surfaceAt(i,ray);
+ Intersection h=surfaceAtMode(i,ray,inputFootprint);
  if(h.depth==MISS||!slabAt(view,ray,h.depth))return Intersection(MISS,vec2(0),0);
  if(view==2)h.depth+=4000.;
  return h;
+}
+Intersection visibleSurface(int i,vec2 px,int lens,Ray world,Ray hud){
+ return visibleSurfaceMode(i,px,lens,world,hud,false);
+}
+Intersection visibleInputSurface(int i,vec2 px,int lens,Ray world,Ray hud){
+ return visibleSurfaceMode(i,px,lens,world,hud,true);
 }
 bool precedes(float a,int ai,float b,int bi){
  return a>b+.0001||(abs(a-b)<=.0001&&ai>bi);

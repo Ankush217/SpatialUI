@@ -98,7 +98,11 @@ vec3 drawTensor(int i,Intersection sampleHit,vec3 c,vec3 a,vec3 b,vec4 label,vec
  if(kind==7)base=tint;
  // The optical pass supplies c for clear glass. No default fill or blur.
  if(kind==MAT_CLEAR)base=mix(c,tint,tintAmount);
- if(kind>=MAT_ACRYLIC&&kind<=MAT_HOLOGRAM)
+#ifdef SPATIALUI_LIQUID_GLASS
+ if(kind==MAT_LIQUID_GLASS)
+  base=lens>=0?c:mix(c,mix(vec3(.71,.76,.83),tint,.65*tintAmount),.50);
+#endif
+ if((kind>=MAT_ACRYLIC&&kind<=MAT_HOLOGRAM)||kind==MAT_WOOD_LIGHT)
   base=materialSurface(kind,c,uv,d,tint,tintAmount,lane(i,7,7),weight);
  if(kind==VP_MATERIAL){
   base=viewportColor(i,uv);
@@ -173,8 +177,17 @@ float lensSdf(int i,vec2 q,vec2 size,float radius){
  return shape>1.5?vectorDistance(i,q,size):shape>.5?(length(q/size)-1.)*min(size.x,size.y):rounded(q,size,radius);
 }
 
+#ifdef SPATIALUI_LIQUID_GLASS
+#include "liquid_glass.glsl"
+#endif
 vec3 drawLayer(int i,Intersection h,vec3 behind,vec3 a,vec3 b,vec3 root,vec4 ink,vec2 px,int lens){
  int kind=int(lane(i,2,0));
+#ifdef SPATIALUI_LIQUID_GLASS
+ if(kind==MAT_LIQUID_GLASS){
+  vec3 optical=liquidGlassColor(i,h,behind,a,b,root,px,lens);
+  return drawTensor(i,h,optical,a,b,ink,behind,px,lens);
+ }
+#endif
  if(kind!=MAT_CLEAR&&kind!=MAT_ACRYLIC&&kind!=MAT_LIQUID)
   return drawTensor(i,h,behind,a,b,ink,behind,px,lens);
  int at=solvedAt(i),view=isPinned(i)?2:lens;
@@ -276,6 +289,57 @@ vec3 drawLayer(int i,Intersection h,vec3 behind,vec3 a,vec3 b,vec3 root,vec4 ink
  return drawTensor(i,h,c,a,b,ink,c,px,lens);
 }
 
+#ifdef SPATIALUI_LIQUID_GLASS
+void main(){
+ vec2 px=gl_FragCoord.xy;int lens=lensAt(px);
+ vec2 p=lensPoint(px,lens);
+ vec3 a,b,root;glassPalette(WEIGHTS,a,b,root);
+ vec3 c=backdrop(p,root,a,b,glassRead(CLOCK));
+ c*=1.-.25*smoothstep(.13,.84,length((p-design*.5)/design));
+ Ray ray=rayAtPixel(px,lens),hud=rayAtPixel(px,2);
+ int depthBudget=s[LIQUID_GLASS_PRESENT]==0u?2:4;
+ int ids[4]=int[](-1,-1,-1,-1);
+ Intersection empty=Intersection(MISS,vec2(0),0);
+ Intersection layers[4]=Intersection[](empty,empty,empty,empty);
+ vec4 inks[4]=vec4[](vec4(0),vec4(0),vec4(0),vec4(0));
+ int tile=candidateTile(px);
+ for(int word=0;word<4;word++){
+  uint mask=s[tile+word];
+  while(mask!=0u){
+   int i=word*32+findLSB(mask);mask&=mask-1u;
+   Intersection h=visibleSurface(i,px,lens,ray,hud);
+   if(h.depth==MISS||h.distance>1.)continue;
+   vec4 glyphs=caption(i,h.uv);
+   if(lane(i,2,0)==3.&&glyphs.x<.003)continue;
+   if(documentLine(i)&&dot(glyphs,vec4(1))<.003)continue;
+   // Inserting the hit into the depth stack also preserves stable
+   // equal-depth order. Glass uses extra backing layers below captions.
+   for(int k=0;k<depthBudget;++k)if(nearer(h.depth,layers[k].depth)){
+    for(int j=depthBudget-1;j>k;--j){ids[j]=ids[j-1];layers[j]=layers[j-1];inks[j]=inks[j-1];}
+    ids[k]=i;layers[k]=h;inks[k]=glyphs;break;
+   }
+  }
+ }
+ bool divided=false;float shadedDepth=MISS;
+ [[dont_unroll]] for(int layer=depthBudget-1;layer>=-1;--layer){
+  int id=layer>=0?ids[layer]:-1;
+  Intersection h=layer>=0?layers[layer]:empty;
+  if(s[411]!=0u&&!divided&&(layer==-1||(id>=0&&h.depth>=2000.))){
+   float divider=abs(px.x-pc.viewport.x*glassRead(420));
+   c=mix(c,vec3(.60,.68,.89),.45*(1.-smoothstep(.5,1.8,divider)));
+   divided=true;
+  }
+  if(id>=0){
+   c=liquidGlassShadows(c,px,lens,ray,hud,id,shadedDepth,h.depth);
+   c=drawLayer(id,h,c,a,b,root,inks[layer],px,lens);
+   shadedDepth=h.depth;
+  }
+  if(layer==-1)c=liquidGlassShadows(c,px,lens,ray,hud,ids[0],shadedDepth,1e6);
+ }
+ if(s[423]==0u)c=glassSwatches(c,scenePoint(px),WEIGHTS);
+ result=vec4(glassOutputColor(c),1);
+}
+#else
 void main(){
  vec2 px=gl_FragCoord.xy;int lens=lensAt(px);
  vec2 p=lensPoint(px,lens);
@@ -314,3 +378,4 @@ void main(){
  if(s[423]==0u)c=glassSwatches(c,scenePoint(px),WEIGHTS);
  result=vec4(glassOutputColor(c),1);
 }
+#endif

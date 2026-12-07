@@ -80,14 +80,14 @@ void Scene::validate(const Element& a)const{
  if(G(3)==float(Shape::vectorPath)&&(!whole(T(6),1,float(paths_.size()))||T(7)<0||T(7)>1))throw std::invalid_argument("Invalid vector resource or morph");
  if(((G(4)!=0||G(6)!=0)&&(G(4)>=G(6)||G(4)<-5000||G(6)>5000))||
     ((G(5)!=0||G(7)!=0)&&(G(5)>=G(7)||G(5)<-5000||G(7)>5000)))throw std::invalid_argument("Invalid clip lanes");
- if(!whole(M(0),0,float(Material::viewport3D))||M(1)<0||M(1)>1)throw std::invalid_argument("Invalid tensor material");
+ if(!whole(M(0),0,float(Material::woodLight))||M(1)<0||M(1)>1)throw std::invalid_argument("Invalid tensor material");
  if(M(0)==float(Material::viewport3D)&&(!whole(T(6),1,float(viewports_.size()))||G(3)!=float(Shape::rounded)))
   throw std::invalid_argument("Viewport3D requires a rounded panel and valid viewport resource");
  if(get(a,field::materialDetail)<0||get(a,field::materialDetail)>1)throw std::invalid_argument("Invalid material detail");
  for(int i=2;i<6;i++)if(M(i)<0||M(i)>1)throw std::invalid_argument("Invalid material tint");
  if(!whole(M(6),0,float(colors_.size()))||M(7)<0||M(7)>1||((M(6)==0)!=(M(7)==0)))throw std::invalid_argument("Invalid color field or mix");
  if(!whole(I(0),0,16777215)||!whole(I(1),0,1)||!whole(I(2),0,1)||!(I(3)==0||whole(I(3),110,118)))throw std::invalid_argument("Invalid tensor input lanes");
- if(!whole(I(4),0,1)||!whole(I(5),0,1)||!whole(I(7),0,7))throw std::invalid_argument("Invalid pointer/focus policy");
+ if(!whole(I(4),0,1)||!whole(I(5),0,1)||!whole(I(7),0,15))throw std::invalid_argument("Invalid pointer/focus policy");
  if(M(0)==float(Material::ink)&&(I(0)!=0||I(2)!=0))throw std::invalid_argument("Ink-only tensors cannot take or block pointer input");
  if(A(3)<.15f||A(3)>4||A(4)<0||A(4)>80||std::abs(A(5))>25.f)throw std::invalid_argument("Invalid tensor animation lanes");
  if(!whole(L(0),0,3)||!whole(L(1),0,3)||std::abs(L(2))>1024||std::abs(L(3))>1024)throw std::invalid_argument("Invalid tensor anchors");
