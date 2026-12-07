@@ -2,6 +2,8 @@ cmake_minimum_required(VERSION 3.24)
 
 project(SpatialUI VERSION 0.9.2 LANGUAGES CXX)
 
+include(GNUInstallDirs)
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -47,7 +49,10 @@ endif()
 if(SPATIALUI_BUILD_GLASS)
     add_library(SpatialUIGlass STATIC src/Glass/Runtime.cpp src/Glass/Scene.cpp)
     add_library(SpatialUI::Glass ALIAS SpatialUIGlass)
-    target_include_directories(SpatialUIGlass PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>")
+    target_include_directories(SpatialUIGlass PUBLIC
+        "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+        "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+    set_target_properties(SpatialUIGlass PROPERTIES EXPORT_NAME Glass)
     target_compile_features(SpatialUIGlass PUBLIC cxx_std_20)
     target_link_libraries(SpatialUIGlass PRIVATE Vulkan::Vulkan glfw Freetype::Freetype)
     if(NOT MSVC)
@@ -182,6 +187,47 @@ if(SPATIALUI_BUILD_GLASS)
             spatialui_use_glass(${target} tensor)
             target_link_libraries(${target} PRIVATE SpatialUI::Tensor)
         endfunction()
+        set_target_properties(SpatialUITensor PROPERTIES EXPORT_NAME Tensor)
+        add_library(SpatialUISDK STATIC src/Tensor/App.cpp)
+        add_library(SpatialUI::SDK ALIAS SpatialUISDK)
+        target_link_libraries(SpatialUISDK PUBLIC SpatialUI::Tensor)
+        set_target_properties(SpatialUISDK PROPERTIES EXPORT_NAME SDK)
+        add_dependencies(SpatialUISDK SpatialUIGlassShaders_tensor)
+
+        include(cmake/SpatialUIApps.cmake)
+        spatialui_add_app(SpatialStarter starter/main.cpp)
+        set_target_properties(SpatialStarter PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/starter")
+
+        # An installed developer SDK is prefix-relative and does not need the
+        # engine source or glslc to build a new application.
+        include(CMakePackageConfigHelpers)
+        set(SPATIALUI_INSTALL_ASSETS "${CMAKE_INSTALL_DATADIR}/SpatialUI")
+        set(spatial_package_dir "${CMAKE_INSTALL_LIBDIR}/cmake/SpatialUI")
+        configure_package_config_file(cmake/SpatialUIConfig.cmake.in
+            "${CMAKE_CURRENT_BINARY_DIR}/SpatialUIConfig.cmake"
+            INSTALL_DESTINATION "${spatial_package_dir}"
+            PATH_VARS SPATIALUI_INSTALL_ASSETS)
+        write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/SpatialUIConfigVersion.cmake"
+            VERSION "${PROJECT_VERSION}" COMPATIBILITY SameMinorVersion)
+        install(TARGETS SpatialUISDK SpatialUITensor SpatialUIGlass EXPORT SpatialUITargets
+            ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT SDK)
+        install(EXPORT SpatialUITargets NAMESPACE SpatialUI:: DESTINATION "${spatial_package_dir}" COMPONENT SDK)
+        install(FILES "${CMAKE_CURRENT_BINARY_DIR}/SpatialUIConfig.cmake"
+            "${CMAKE_CURRENT_BINARY_DIR}/SpatialUIConfigVersion.cmake" cmake/SpatialUIApps.cmake cmake/SpatialUIStage.cmake
+            DESTINATION "${spatial_package_dir}" COMPONENT SDK)
+        install(DIRECTORY include/SpatialUI/Tensor include/SpatialUI/Glass include/SpatialUI/Core
+            DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/SpatialUI" COMPONENT SDK)
+        install(FILES include/SpatialUI/App.hpp
+            DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/SpatialUI" COMPONENT SDK)
+        install(FILES Inter.ttf Inter-LICENSE.txt LICENSE THIRD-PARTY-NOTICES.md
+            DESTINATION "${SPATIALUI_INSTALL_ASSETS}" COMPONENT SDK)
+        install(DIRECTORY fonts DESTINATION "${SPATIALUI_INSTALL_ASSETS}" COMPONENT SDK)
+        install(DIRECTORY "${store}/tensor" DESTINATION "${SPATIALUI_INSTALL_ASSETS}/spatialui-shaders"
+            COMPONENT SDK FILES_MATCHING PATTERN "*.spv")
+        install(FILES RoadBook.md docs.md DESTINATION "." COMPONENT SDK)
+        install(DIRECTORY docs/ DESTINATION docs COMPONENT SDK FILES_MATCHING PATTERN "*.md")
+        install(DIRECTORY starter/ DESTINATION "${CMAKE_INSTALL_DATADIR}/SpatialUI-Starter" COMPONENT SDK)
+
         add_executable(SpatialTensorLab examples/tensor_lab.cpp)
         set_target_properties(SpatialTensorLab PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/tensor")
         spatialui_use_tensor(SpatialTensorLab)
@@ -237,6 +283,12 @@ if(SPATIALUI_BUILD_GLASS)
                 "${CMAKE_CURRENT_SOURCE_DIR}/examples/assets/rig-prism.glb" "$<TARGET_FILE_DIR:SpatialViewport3D>/rig-prism.glb" VERBATIM)
         add_dependencies(SpatialViewport3D SpatialViewport3D_models)
         if(SPATIALUI_REGISTER_GPU_TESTS)
+            spatialui_add_app(SpatialSDKTest starter/smoke.cpp)
+            set_target_properties(SpatialSDKTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/sdk-test")
+            add_test(NAME spatial_sdk_package COMMAND SpatialSDKTest --check-package)
+            set_tests_properties(spatial_sdk_package PROPERTIES LABELS portable)
+            add_test(NAME spatial_sdk_gpu COMMAND SpatialSDKTest)
+            set_tests_properties(spatial_sdk_gpu PROPERTIES TIMEOUT 240)
             add_test(NAME tensor_timeline_workflow_gpu COMMAND SpatialTimeline --self-test)
             add_test(NAME tensor_lighting_gpu COMMAND SpatialLightingLab --self-test)
             add_test(NAME tensor_liquid_glass_gpu COMMAND SpatialLiquidGlassLab --self-test)

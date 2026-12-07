@@ -142,6 +142,18 @@ Text Scene::text(std::string_view t){
  validCaption(t);if(text_.size()>=maxText)throw std::length_error("Tensor text resource limit exceeded");
  text_.emplace_back(t);return Text(text_.size());
 }
+const Element& Scene::authored(Id id)const{
+ if(!id||id>tensors_.size())throw std::out_of_range("Tensor ID");
+ return tensors_[id-1];
+}
+std::string_view Scene::caption(Text id)const{
+ if(!id||id>text_.size())throw std::out_of_range("Tensor text ID");
+ return text_[id-1];
+}
+void Scene::setCaption(Text id,std::string_view value){
+ (void)caption(id);validCaption(value);
+ text_[id-1]=value;
+}
 vector::PathId Scene::vectorPath(const vector::Path& p){return vectorMorph(p,p);}
 vector::PathId Scene::vectorMorph(const vector::Path& from,const vector::Path& to){
  vector::validate(from);vector::validate(to);

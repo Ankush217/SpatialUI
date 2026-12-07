@@ -1,0 +1,19 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(Vulkan 1.3)
+find_dependency(glfw3 3.4 CONFIG)
+find_dependency(Freetype)
+find_dependency(glm CONFIG)
+find_dependency(PkgConfig)
+pkg_check_modules(SPATIAL_TEXT REQUIRED IMPORTED_TARGET pangoft2 fontconfig glib-2.0)
+pkg_check_modules(SPATIAL_ASSET REQUIRED IMPORTED_TARGET gdk-pixbuf-2.0)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    pkg_check_modules(SPATIAL_DESKTOP REQUIRED IMPORTED_TARGET gio-2.0 atspi-2 gtk+-3.0)
+endif()
+
+set_and_check(SpatialUI_ASSETS_DIR "@PACKAGE_SPATIALUI_INSTALL_ASSETS@")
+include("${CMAKE_CURRENT_LIST_DIR}/SpatialUITargets.cmake")
+set_property(TARGET SpatialUI::SDK PROPERTY SPATIALUI_ASSETS_DIR "${SpatialUI_ASSETS_DIR}")
+include("${CMAKE_CURRENT_LIST_DIR}/SpatialUIApps.cmake")
+check_required_components(SpatialUI)

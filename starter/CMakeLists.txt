@@ -1,0 +1,13 @@
+cmake_minimum_required(VERSION 3.24)
+project(HelloSpatial LANGUAGES CXX)
+find_package(SpatialUI 0.9 CONFIG REQUIRED)
+spatialui_add_app(HelloSpatial main.cpp)
+spatialui_install_app(HelloSpatial)
+
+option(SPATIALUI_STARTER_TESTS "Build the SDK smoke checks" OFF)
+if(SPATIALUI_STARTER_TESTS)
+    enable_testing()
+    spatialui_add_app(HelloSpatialSmoke smoke.cpp)
+    add_test(NAME sdk_package COMMAND HelloSpatialSmoke --check-package)
+    add_test(NAME sdk_interaction COMMAND HelloSpatialSmoke)
+endif()

@@ -87,7 +87,14 @@ struct TextEngine::Impl {
  }
  void init(const std::filesystem::path& folder){
   map=pango_ft2_font_map_new();if(!map)throw std::runtime_error("No Pango font map");
+#ifdef _WIN32
+  // A staged Windows app has no MSYS2 fontconfig installation. Use the
+  // app-local families instead of depending on a machine-wide fonts.conf.
+  FcConfig* config=FcConfigCreate();
+#else
   FcConfig* config=FcInitLoadConfigAndFonts();
+  if(!config)config=FcConfigCreate();
+#endif
   if(config){
    for(const char* n:{"Inter.ttf","fonts/NotoSansArabic-Regular.ttf","fonts/NotoSansBengali-Regular.ttf","fonts/NotoSansHebrew-Regular.ttf"}){
     const auto path=folder/n;

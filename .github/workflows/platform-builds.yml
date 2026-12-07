@@ -25,6 +25,14 @@ jobs:
       - uses: actions/checkout@v4
       - run: cmake --preset debian
       - run: cmake --build --preset debian --parallel 2
+      - name: Install the SDK and build an independent app
+        run: |
+          cmake --install build/debian --prefix "$PWD/build/sdk" --component SDK
+          cp -r build/sdk/share/SpatialUI-Starter /tmp/hello-spatial
+          cmake -S /tmp/hello-spatial -B /tmp/hello-spatial-build -G Ninja -DCMAKE_PREFIX_PATH="$PWD/build/sdk" -DSPATIALUI_STARTER_TESTS=ON
+          cmake --build /tmp/hello-spatial-build
+          xvfb-run -a ctest --test-dir /tmp/hello-spatial-build --output-on-failure
+          cmake --install /tmp/hello-spatial-build --prefix /tmp/hello-spatial-package
       - run: xvfb-run -a ctest --preset debian
 
   windows:
@@ -59,3 +67,17 @@ jobs:
       - run: cmake --preset windows-ucrt64
       - run: cmake --build --preset windows-ucrt64 --parallel 2
       - run: ctest --preset windows-ucrt64
+      - name: Install the SDK and build an independent Windows app
+        run: |
+          cmake --install build/windows-ucrt64 --prefix "$PWD/build/sdk" --component SDK
+          cp -r build/sdk/share/SpatialUI-Starter build/hello-spatial
+          cmake -S build/hello-spatial -B build/hello-spatial-build -G Ninja -DCMAKE_PREFIX_PATH="$PWD/build/sdk" -DSPATIALUI_STARTER_TESTS=ON
+          cmake --build build/hello-spatial-build
+          ctest --test-dir build/hello-spatial-build -R "^sdk_package$" --output-on-failure
+          cmake --install build/hello-spatial-build --prefix "$PWD/build/hello-spatial-package"
+          test -f build/hello-spatial-package/HelloSpatial.exe
+          test -f build/hello-spatial-package/glfw3.dll
+          test -f build/hello-spatial-package/spatialui-shaders/tensor/ui-liquid.frag.spv
+          cp build/hello-spatial-build/HelloSpatialSmoke.exe build/hello-spatial-package/
+          env PATH="/c/Windows/System32:/c/Windows" ./build/hello-spatial-package/HelloSpatialSmoke.exe --check-package
+          rm build/hello-spatial-package/HelloSpatialSmoke.exe

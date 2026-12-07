@@ -121,6 +121,9 @@ public:
  Id add(const Element&);
  LightId addLight(Light);
  Text text(std::string_view caption);
+ [[nodiscard]] const Element& authored(Id)const;
+ [[nodiscard]] std::string_view caption(Text)const;
+ void setCaption(Text,std::string_view);
  color::FieldId colorField(const color::Field&);
  vector::PathId vectorPath(const vector::Path&);
  vector::PathId vectorMorph(const vector::Path& from,const vector::Path& to);
