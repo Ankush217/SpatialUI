@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iomanip>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -84,17 +85,34 @@ static void translate(S::Element& e,float x,float y,float z){
 
 int main(int argc,char** argv){
  try{
-  bool test=false,film=false;fs::path capture;
+  bool test=false,film=false,rays=false,hardware=false,requireHardware=false,hdr=false,validate=false;
+  uint32_t benchWidth=0,benchHeight=0,benchCount=0;fs::path capture;
   for(int i=1;i<argc;++i){
    const std::string arg=argv[i];
    if(arg=="--self-test")test=true;
+   else if(arg=="--shader-rt")rays=true;
+   else if(arg=="--hardware-rt")rays=hardware=true;
+   else if(arg=="--require-hardware-rt")rays=hardware=requireHardware=true;
+   else if(arg=="--hdr10")hdr=true;
+   else if(arg=="--validate")validate=true;
+   else if(arg=="--benchmark"&&i+3<argc){
+    auto bounded=[](const char* value,uint32_t lo,uint32_t hi){
+     size_t used{};const std::string str(value);const auto v=std::stoul(str,&used);
+     if(used!=str.size()||v<lo||v>hi)throw std::invalid_argument("PRISM benchmark argument is out of range");
+     return uint32_t(v);
+    };
+    benchWidth=bounded(argv[++i],370,7680);benchHeight=bounded(argv[++i],430,4320);
+    benchCount=bounded(argv[++i],1,3600);
+   }
    else if((arg=="--sequence"||arg=="--film")&&i+1<argc){film=arg=="--film";capture=argv[++i];}
-   else throw std::invalid_argument("Use --self-test, --sequence DIRECTORY, or --film DIRECTORY");
+   else throw std::invalid_argument("Use [--self-test|--sequence DIR|--film DIR|--benchmark W H FRAMES] [--shader-rt|--hardware-rt|--require-hardware-rt] [--hdr10] [--validate]");
   }
   const auto assets=G::Runtime::executableDirectory(argv[0]);
+  if(test&&(rays||hdr||validate||benchCount||!capture.empty()))throw std::invalid_argument("--self-test is a standalone PRISM check");
   if(test)return verify(assets);
+  if(!capture.empty()&&(benchCount||hdr))throw std::invalid_argument("PRISM PPM capture requires SDR and no benchmark");
   if(!capture.empty())fs::create_directories(capture);
-  S::Scene scene({0,false,{},false});
+  S::Scene scene({0,false,{},false,rays?S::RayTracing::always:S::RayTracing::off});
   const auto restText=scene.text("ACTIVATE LENS");
   const auto wordmark=scene.text("PRISM");
   const auto hudText=scene.text("A SPATIALUI OPTICS STUDY");
@@ -103,6 +121,7 @@ int main(int argc,char** argv){
      {.37f,{.07f,.22f,.35f}},{.66f,{.20f,.11f,.29f}},{1,{.08f,.13f,.22f}}}});
   auto stage=solid({430,362,750,462,-165},{.05f,.10f,.25f},25);
   C::bind(stage,data);scene.add(stage);
+  if(rays)scene.addLight({285,215,350,{.71f,.84f,1.f},1.2f,720,true});
   auto text=[&](float x,float y,float width,float z,S::Text t,float size,S::Align align=S::Align::left){
    auto e=R::label({x,y,width,size+12,z},t,size,align);
    set(e,S::field::pinned,1);return e;
@@ -131,6 +150,7 @@ int main(int argc,char** argv){
    auto bar=solid({288.f+28.4f*j,357,7,285,-61},
                   {.15f+.79f*u,.79f-.49f*u,.97f-.29f*u},2);
    set(bar,S::field::roll,-.32f);set(bar,opacity,.79f);
+   if(rays)set(bar,S::field::lighting,float(S::rayGeometry));
    spectrum[j]=add(scene,bar);
   }
   auto opticalWords=R::label({430,352,474,88,-44},scene.text("L U M E N   /   2 6"),29);
@@ -148,6 +168,7 @@ int main(int argc,char** argv){
   }
   auto orb=lens({430,360,254,78,36},36,1,{.81f,.94f,1.f},.08f);
   set(orb,S::field::shortcut,110);set(orb,S::field::retainFocus,1);
+  if(rays)set(orb,S::field::lighting,float(S::rayMirror|S::rayGeometry));
   const auto primary=add(scene,orb);
   auto activation=text(430,360,243,144,restText,15,S::Align::center);
   const auto activationLabel=add(scene,activation);
@@ -156,6 +177,7 @@ int main(int argc,char** argv){
   for(unsigned i=0;i<satellites.size();++i){
    auto e=lens({430,360,50,44,20},35,2+i,colors[i],.29f);
    set(e,S::field::shortcut,float(111+i));set(e,S::field::retainFocus,1);
+   if(rays)set(e,S::field::lighting,float(S::rayMirror|S::rayGeometry));
    satellites[i]=hidden(scene,e);
   }
   std::array<Cast,12> shards;
@@ -172,15 +194,30 @@ int main(int argc,char** argv){
    set(e,S::field::pinned,1);panel[i]=hidden(scene,e);
   }
 
-  S::Window w({assets,"SpatialUI | PRISM","tensor"},std::move(scene));
-  float raw=0,phase=0,clock=0,focusPhase=0;bool open=false;
+  G::Config config{assets,"SpatialUI | PRISM","tensor",{},validate};
+  config.uiHardwareRayTracing=hardware;
+  if(hdr)config.output=G::OutputMode::hdr10;
+  if(benchCount){
+   config.gpuTimestamps=true;
+   config.offscreen=G::OffscreenExtent{benchWidth,benchHeight};
+  }
+  S::Window w(config,std::move(scene));
+  if(requireHardware&&!w.hardwareRayTracingActive())throw std::runtime_error("Hardware UI ray tracing not available");
+  const char* backend=w.hardwareRayTracingActive()?"hardware rays":rays?"shader rays":"rays off";
+  if(rays)std::cout<<"PRISM UI backend: "<<backend<<'\n';
+  float raw=benchCount?1.f:0.f,phase=0,clock=0,focusPhase=0;bool open=benchCount>0;
   std::array<float,3> focusScale{1,1,1};
   unsigned active=0,frames=0;bool simulatedSelection=false;
   std::array<bool,4> saved{};
-  auto stamp=std::chrono::steady_clock::now();
+  using Clock=std::chrono::steady_clock;
+  auto stamp=Clock::now(),benchStart=stamp;
+  std::vector<double> elapsedFrames,gpuFrames;
+  elapsedFrames.reserve(benchCount);gpuFrames.reserve(benchCount);
+  constexpr unsigned warmup=32;
   while(!w.closed()){
    const auto now=std::chrono::steady_clock::now();
-   const float dt=capture.empty()?std::clamp(std::chrono::duration<float>(now-stamp).count(),0.f,.08f):1.f/30;
+   if(benchCount&&frames==warmup)benchStart=now;
+   const float dt=benchCount?1.f/60.f:capture.empty()?std::clamp(std::chrono::duration<float>(now-stamp).count(),0.f,.08f):1.f/30;
    stamp=now;
    const bool reduced=w.reducedMotion();
    if(!reduced)clock+=dt;
@@ -273,6 +310,21 @@ int main(int argc,char** argv){
    }
    if(!w.frame({},shot))continue;
    ++frames;
+   if(benchCount&&frames>warmup){
+    (void)w.hovered(); // Finish submission before sampling end-to-end frame time.
+    elapsedFrames.push_back(std::chrono::duration<double,std::milli>(Clock::now()-now).count());
+    gpuFrames.push_back(w.diagnostics().runtime.gpuRenderMs);
+    if(elapsedFrames.size()==benchCount){
+     const auto elapsed=std::chrono::duration<double>(Clock::now()-benchStart).count();
+     std::sort(elapsedFrames.begin(),elapsedFrames.end());std::sort(gpuFrames.begin(),gpuFrames.end());
+     const auto d=w.diagnostics().runtime;
+     T::expect(d.width==benchWidth&&d.height==benchHeight,"Unexpected PRISM benchmark framebuffer");
+     std::cout<<std::fixed<<std::setprecision(2)<<"PRISM "<<d.width<<"x"<<d.height<<" offscreen, "
+       <<backend<<(hdr?", 10-bit PQ":", SDR")<<", "<<benchCount<<" animated frames: "<<benchCount/elapsed
+       <<" FPS, p95 "<<elapsedFrames[(benchCount*95+99)/100-1]<<" ms, GPU median "<<gpuFrames[benchCount/2]<<" ms\n";
+     break;
+    }
+   }
    if(checkpoint>=0){
     T::expect(fs::is_regular_file(shot),"Missing showcase capture");
     if(film)fs::copy_file(shot,capture/names[checkpoint],fs::copy_options::overwrite_existing);

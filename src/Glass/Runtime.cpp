@@ -1,4 +1,5 @@
 #include "SpatialUI/Glass/Runtime.hpp"
+#include "SpatialUI/Core/ExecutablePath.hpp"
 #define GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
@@ -23,6 +24,8 @@
 #include <string>
 #include <vector>
 #include <utility>
+#include "ViewportRayTrace.hpp"
+#include "UiRayTrace.hpp"
 
 #if defined(__linux__)
 extern "C" unsigned long glfwGetX11Window(GLFWwindow*);
@@ -30,11 +33,11 @@ extern "C" unsigned long glfwGetX11Window(GLFWwindow*);
 namespace spatialui::glass {
 namespace fs=std::filesystem;
 static void check(VkResult r,const char* what){if(r!=VK_SUCCESS)throw std::runtime_error(std::string(what)+" (Vulkan "+std::to_string(r)+")");}
-struct Frame {float viewport[4];float pointer[4];int32_t event[4];};
-static_assert(sizeof(Frame)==48);
-struct Buffer {VkBuffer handle{}; VkDeviceMemory mem{}; void* ptr{};};
+struct Frame {float viewport[4];float pointer[4];int32_t event[4];float outputColor[4];};
+static_assert(sizeof(Frame)==64);
+struct Buffer {VkBuffer handle{}; VkDeviceMemory mem{}; void* ptr{};VkDeviceSize allocation{};};
 static int owners=0;
-constexpr std::size_t stateWords=65536, glyphs=512, fontWords=glyphs*(8+1024);
+constexpr std::size_t stateWords=65536, uiRayBoxes=128, uiRayWords=6*uiRayBoxes, uiRayPolicy=13249, glyphs=512, fontWords=glyphs*(8+1024);
 static VKAPI_ATTR VkBool32 VKAPI_CALL debug(VkDebugUtilsMessageSeverityFlagBitsEXT severity,VkDebugUtilsMessageTypeFlagsEXT,const VkDebugUtilsMessengerCallbackDataEXT* data,void* owner){
  if(severity&VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) static_cast<std::atomic<int>*>(owner)->fetch_add(1,std::memory_order_relaxed);
  std::cerr<<"Vulkan validation: "<<data->pMessage<<"\n";return VK_FALSE;
@@ -48,12 +51,24 @@ private:
  VkInstance inst{};VkDebugUtilsMessengerEXT msg{};VkSurfaceKHR surface{};
  VkPhysicalDevice gpu{};VkDevice device{};VkQueue queue{};uint32_t family{};
  VkSwapchainKHR chain{};VkExtent2D extent{};VkFormat format{};
+ VkImage offscreenImage{};VkDeviceMemory offscreenMemory{};bool offscreenPQ=false;
+ bool hdrColorSpace=false,hdrOutput=false,hdrMetadataSent=false;
+ PFN_vkSetHdrMetadataEXT setHdrMetadata{};
  VkCommandPool pool{};VkCommandBuffer cmd{};
  VkFence ready{};VkSemaphore acquire{};
  std::vector<VkImage> images;std::vector<VkImageView> views;std::vector<VkFramebuffer> framebuffers;std::vector<VkSemaphore> finishes;
- VkRenderPass pass{};VkPipelineLayout layout{};VkPipeline raster{},compute{};
+ VkRenderPass pass{};VkPipelineLayout layout{};VkPipeline raster{},compute{},viewportPipeline{};
  VkDescriptorSetLayout dsl{};VkDescriptorPool descPool{};VkDescriptorSet set{};
- Buffer data{},font{},readback{};bool canCapture=false;
+ Buffer data{},font{},readback{},viewportGeometry{},viewportPixels{};bool canCapture=false;
+ std::unique_ptr<detail::ViewportRayTrace> viewportRT;
+ bool rayQueryEnabled=false,rayGeometryDirty=false;
+ unsigned rayPoseDirty=0;
+ VkPipeline viewportRTpipeline{},uiRTraster{};
+ std::unique_ptr<detail::UiRayTrace> uiRT;
+ bool useUiHardware=false;
+ unsigned viewportSlots=0;std::size_t viewportWords=0;
+ Diagnostics measured{};
+ VkQueryPool profile{};uint32_t timeBits{};double nanosPerTick{};bool profileReady=false;
  Input renderedInput{};float frameDelta=0;float scrollY=0,scrollX=0;
  std::function<bool(int,int,int)> keyFilter;bool suppressChar=false;
  std::deque<int> keys;std::string textEvents;bool textEntry=false;std::deque<std::pair<int,std::array<double,2>>> mouse;bool dirty=false;
@@ -63,26 +78,36 @@ private:
  static bool hasLayer(const char* name){
  uint32_t n=0;vkEnumerateInstanceLayerProperties(&n,nullptr);std::vector<VkLayerProperties> a(n);vkEnumerateInstanceLayerProperties(&n,a.data());
  return std::any_of(a.begin(),a.end(),[=](auto& p){return std::strcmp(name,p.layerName)==0;});}
- void makeBuffer(Buffer& b,VkDeviceSize bytes,VkBufferUsageFlags usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT){
+ void makeBuffer(Buffer& b,VkDeviceSize bytes,VkBufferUsageFlags usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,bool host=true){
   VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};bi.size=bytes;bi.usage=usage;bi.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
   check(vkCreateBuffer(device,&bi,nullptr,&b.handle),"Create storage buffer");
   VkMemoryRequirements req{};vkGetBufferMemoryRequirements(device,b.handle,&req);
   VkPhysicalDeviceMemoryProperties props{};vkGetPhysicalDeviceMemoryProperties(gpu,&props);
-  uint32_t m=0;const VkMemoryPropertyFlags flags=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+  uint32_t m=0;const VkMemoryPropertyFlags flags=host?(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT):VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
   for(;m<props.memoryTypeCount;m++)if((req.memoryTypeBits&(1u<<m))&&(props.memoryTypes[m].propertyFlags&flags)==flags)break;
-  if(m==props.memoryTypeCount)throw std::runtime_error("No host-visible coherent memory type");
+  if(m==props.memoryTypeCount)throw std::runtime_error("No suitable Vulkan memory type");
+  b.allocation=req.size;
   VkMemoryAllocateInfo mi{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};mi.allocationSize=req.size;mi.memoryTypeIndex=m;
+  VkMemoryAllocateFlagsInfo deviceAddress{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO};
+  deviceAddress.flags=VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
+  if(usage&VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT)mi.pNext=&deviceAddress;
   check(vkAllocateMemory(device,&mi,nullptr,&b.mem),"Allocate storage memory");
   check(vkBindBufferMemory(device,b.handle,b.mem,0),"Bind storage memory");
-  check(vkMapMemory(device,b.mem,0,VK_WHOLE_SIZE,0,&b.ptr),"Map storage memory");
-  std::memset(b.ptr,0,static_cast<size_t>(bytes));
+  if(host){check(vkMapMemory(device,b.mem,0,VK_WHOLE_SIZE,0,&b.ptr),"Map storage memory");
+   std::memset(b.ptr,0,static_cast<size_t>(bytes));}
  }
  void makeFont(){
   constexpr size_t meta=glyphs*8;
   makeBuffer(font,fontWords*sizeof(uint32_t));
+  std::ifstream in(assets/"Inter.ttf",std::ios::binary|std::ios::ate);
+  const auto bytes=in.tellg();
+  if(!in||bytes<=0||bytes>32*1024*1024)throw std::runtime_error("Cannot read Inter.ttf");
+  std::vector<FT_Byte> fontFile(static_cast<std::size_t>(bytes));
+  in.seekg(0);
+  if(!in.read(reinterpret_cast<char*>(fontFile.data()),bytes))throw std::runtime_error("Cannot read Inter.ttf");
   FT_Library lib{};FT_Face face{};
   struct FontGuard{ FT_Library& l;FT_Face& f;~FontGuard(){if(f)FT_Done_Face(f);if(l)FT_Done_FreeType(l);} } guard{lib,face};
-  if(FT_Init_FreeType(&lib)||FT_New_Face(lib,(assets/"Inter.ttf").string().c_str(),0,&face)||FT_Set_Pixel_Sizes(face,0,44))throw std::runtime_error("Cannot load Inter.ttf");
+  if(FT_Init_FreeType(&lib)||FT_New_Memory_Face(lib,fontFile.data(),static_cast<FT_Long>(fontFile.size()),0,&face)||FT_Set_Pixel_Sizes(face,0,44))throw std::runtime_error("Cannot load Inter.ttf");
   auto* dst=static_cast<int32_t*>(font.ptr);
   auto* packed=static_cast<uint32_t*>(font.ptr);
   for(uint32_t n=32;n<131;n++){
@@ -112,8 +137,8 @@ private:
   VkComputePipelineCreateInfo cp{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};cp.stage=c;cp.layout=layout;
   check(vkCreateComputePipelines(device,VK_NULL_HANDLE,1,&cp,nullptr,&compute),"Create Glass compute pipeline");
  }
- void graphics(){
-  Module vs{device,shader("ui.vert.spv")},fs{device,shader("ui.frag.spv")};
+ void graphics(const char* fragment,VkPipeline& target){
+  Module vs{device,shader("ui.vert.spv")},fs{device,shader(fragment)};
   std::array<VkPipelineShaderStageCreateInfo,2> stages{};
   stages[0]={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,nullptr,0,VK_SHADER_STAGE_VERTEX_BIT,vs.m,"main",nullptr};
   stages[1]={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,nullptr,0,VK_SHADER_STAGE_FRAGMENT_BIT,fs.m,"main",nullptr};
@@ -128,7 +153,7 @@ private:
   VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};ds.dynamicStateCount=2;ds.pDynamicStates=dyn.data();
   VkGraphicsPipelineCreateInfo p{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};p.stageCount=2;p.pStages=stages.data();p.pVertexInputState=&vi;p.pInputAssemblyState=&ia;
   p.pViewportState=&vp;p.pRasterizationState=&ra;p.pMultisampleState=&ms;p.pColorBlendState=&cb;p.pDynamicState=&ds;p.layout=layout;p.renderPass=pass;
-  check(vkCreateGraphicsPipelines(device,VK_NULL_HANDLE,1,&p,nullptr,&raster),"Create glass graphics pipeline");
+  check(vkCreateGraphicsPipelines(device,VK_NULL_HANDLE,1,&p,nullptr,&target),"Create glass graphics pipeline");
  }
  void destroySwap(){
   for(auto a:framebuffers)if(a)vkDestroyFramebuffer(device,a,nullptr);
@@ -137,20 +162,76 @@ private:
   framebuffers.clear();views.clear();finishes.clear();images.clear();
   destroyBuffer(readback);readback={};
   if(raster)vkDestroyPipeline(device,raster,nullptr);
+  if(uiRTraster)vkDestroyPipeline(device,uiRTraster,nullptr);
+  uiRTraster={};
   if(pass)vkDestroyRenderPass(device,pass,nullptr);
   if(chain)vkDestroySwapchainKHR(device,chain,nullptr);
+  if(offscreenImage)vkDestroyImage(device,offscreenImage,nullptr);
+  if(offscreenMemory)vkFreeMemory(device,offscreenMemory,nullptr);
+  offscreenImage={};offscreenMemory={};
   chain={};raster={};pass={};
  }
+ void makeOffscreen(){
+  extent={config.offscreen->width,config.offscreen->height};
+  if(!extent.width||!extent.height)throw std::runtime_error("Invalid offscreen render extent");
+  VkPhysicalDeviceProperties p{};vkGetPhysicalDeviceProperties(gpu,&p);
+  if(extent.width>p.limits.maxFramebufferWidth||extent.height>p.limits.maxFramebufferHeight||
+     extent.width>p.limits.maxImageDimension2D||extent.height>p.limits.maxImageDimension2D)
+   throw std::runtime_error("Offscreen render extent exceeds GPU limits");
+  hdrOutput=false;hdrMetadataSent=false;
+  offscreenPQ=config.shaderSet=="tensor"&&config.output==OutputMode::hdr10;
+  format=offscreenPQ?VK_FORMAT_A2B10G10R10_UNORM_PACK32:VK_FORMAT_B8G8R8A8_SRGB;
+  const VkImageUsageFlags use=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+  VkImageFormatProperties supported{};
+  check(vkGetPhysicalDeviceImageFormatProperties(gpu,format,VK_IMAGE_TYPE_2D,VK_IMAGE_TILING_OPTIMAL,use,0,&supported),
+        "Offscreen color format support");
+  if(extent.width>supported.maxExtent.width||extent.height>supported.maxExtent.height)
+   throw std::runtime_error("Offscreen render extent exceeds color format limits");
+  VkImageCreateInfo im{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+  im.imageType=VK_IMAGE_TYPE_2D;im.format=format;im.extent={extent.width,extent.height,1};
+  im.mipLevels=1;im.arrayLayers=1;im.samples=VK_SAMPLE_COUNT_1_BIT;im.tiling=VK_IMAGE_TILING_OPTIMAL;
+  im.usage=use;im.sharingMode=VK_SHARING_MODE_EXCLUSIVE;im.initialLayout=VK_IMAGE_LAYOUT_UNDEFINED;
+  check(vkCreateImage(device,&im,nullptr,&offscreenImage),"Create offscreen color image");
+  VkMemoryRequirements req{};vkGetImageMemoryRequirements(device,offscreenImage,&req);
+  VkPhysicalDeviceMemoryProperties memory{};vkGetPhysicalDeviceMemoryProperties(gpu,&memory);
+  uint32_t heap=0;
+  for(;heap<memory.memoryTypeCount;++heap)
+   if((req.memoryTypeBits&(1u<<heap))&&(memory.memoryTypes[heap].propertyFlags&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT))break;
+  if(heap==memory.memoryTypeCount)throw std::runtime_error("No device-local offscreen memory");
+  VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};alloc.allocationSize=req.size;alloc.memoryTypeIndex=heap;
+  check(vkAllocateMemory(device,&alloc,nullptr,&offscreenMemory),"Allocate offscreen color image");
+  check(vkBindImageMemory(device,offscreenImage,offscreenMemory,0),"Bind offscreen color image");
+  images={offscreenImage};canCapture=!offscreenPQ;
+ }
  bool makeSwap(){
-  int w,h;glfwGetFramebufferSize(window,&w,&h);if(w<=0||h<=0)return false;
+  int w,h;glfwGetFramebufferSize(window,&w,&h);if(!config.offscreen&&(w<=0||h<=0))return false;
   check(vkDeviceWaitIdle(device),"Wait before resize");destroySwap();
+  uint32_t n=1;
+  if(config.offscreen)makeOffscreen();
+  else {
   VkSurfaceCapabilitiesKHR cap{};check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu,surface,&cap),"Surface capabilities");
-  uint32_t n=0;check(vkGetPhysicalDeviceSurfaceFormatsKHR(gpu,surface,&n,nullptr),"Get surface formats");
+  n=0;check(vkGetPhysicalDeviceSurfaceFormatsKHR(gpu,surface,&n,nullptr),"Get surface formats");
   if(n==0)throw std::runtime_error("No presentable surface format");
   std::vector<VkSurfaceFormatKHR> formats(n);check(vkGetPhysicalDeviceSurfaceFormatsKHR(gpu,surface,&n,formats.data()),"Read surface formats");
-  auto selected=formats[0];
-  if(selected.format==VK_FORMAT_UNDEFINED)selected.format=VK_FORMAT_B8G8R8A8_SRGB;
-  for(auto e:formats)if((e.format==VK_FORMAT_B8G8R8A8_SRGB||e.format==VK_FORMAT_R8G8B8A8_SRGB)&&e.colorSpace==VK_COLOR_SPACE_SRGB_NONLINEAR_KHR){selected=e;break;}
+  std::optional<VkSurfaceFormatKHR> sdr;
+  for(auto e:formats)if(e.colorSpace==VK_COLOR_SPACE_SRGB_NONLINEAR_KHR){
+   if(e.format==VK_FORMAT_UNDEFINED||e.format==VK_FORMAT_B8G8R8A8_SRGB||e.format==VK_FORMAT_R8G8B8A8_SRGB){
+    if(e.format==VK_FORMAT_UNDEFINED)e.format=VK_FORMAT_B8G8R8A8_SRGB;
+    sdr=e;break;
+   }
+   if(!sdr)sdr=e;
+  }
+  auto selected=sdr.value_or(formats[0]);
+  // Select an explicitly reported PQ/BT.2020 pair. A ten-bit SDR surface
+  // is not HDR and must never receive PQ samples.
+  hdrOutput=false;hdrMetadataSent=false;
+  if(hdrColorSpace){
+   for(const auto& e:formats)if(e.colorSpace==VK_COLOR_SPACE_HDR10_ST2084_EXT&&
+       (e.format==VK_FORMAT_A2B10G10R10_UNORM_PACK32||e.format==VK_FORMAT_A2R10G10B10_UNORM_PACK32)){
+    selected=e;hdrOutput=true;break;
+   }
+  }
+  if(!hdrOutput&&!sdr)throw std::runtime_error("Surface has no supported SDR or HDR10 color space");
   format=selected.format;
   extent=cap.currentExtent.width!=std::numeric_limits<uint32_t>::max()?cap.currentExtent:VkExtent2D{
    std::clamp(uint32_t(w),cap.minImageExtent.width,cap.maxImageExtent.width),
@@ -164,11 +245,33 @@ private:
   const VkCompositeAlphaFlagBitsKHR alpha[]={VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR,VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR};
   for(auto a:alpha)if(cap.supportedCompositeAlpha&a){sc.compositeAlpha=a;break;}
   sc.presentMode=VK_PRESENT_MODE_FIFO_KHR;sc.clipped=VK_TRUE;
-  check(vkCreateSwapchainKHR(device,&sc,nullptr,&chain),"Create swapchain");
+  auto create=vkCreateSwapchainKHR(device,&sc,nullptr,&chain);
+  if(create==VK_ERROR_FORMAT_NOT_SUPPORTED&&hdrOutput&&sdr){
+   // The surface can change capabilities between enumeration and creation.
+   // Only format rejection merits SDR retry; other errors stay visible.
+   hdrOutput=false;chain={};format=sdr->format;
+   sc.imageFormat=format;sc.imageColorSpace=sdr->colorSpace;
+   create=vkCreateSwapchainKHR(device,&sc,nullptr,&chain);
+  }
+  check(create,"Create swapchain");
+  if(hdrOutput&&setHdrMetadata){
+   VkHdrMetadataEXT m{VK_STRUCTURE_TYPE_HDR_METADATA_EXT};
+   m.displayPrimaryRed={.708f,.292f};
+   m.displayPrimaryGreen={.170f,.797f};
+   m.displayPrimaryBlue={.131f,.046f};
+   m.whitePoint={.3127f,.3290f};
+   m.minLuminance=.005f;m.maxLuminance=config.peakNits;
+   // This is an interactive UI, so declare design bounds rather than
+   // presenting an unmeasured histogram as exact mastering information.
+   m.maxContentLightLevel=config.peakNits;
+   m.maxFrameAverageLightLevel=config.peakNits;
+   setHdrMetadata(device,1,&chain,&m);hdrMetadataSent=true;
+  }
   check(vkGetSwapchainImagesKHR(device,chain,&n,nullptr),"Count swapchain images");
   images.resize(n);check(vkGetSwapchainImagesKHR(device,chain,&n,images.data()),"Get swapchain images");
+  }
   VkAttachmentDescription a{};a.format=format;a.samples=VK_SAMPLE_COUNT_1_BIT;
-  a.loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;a.storeOp=VK_ATTACHMENT_STORE_OP_STORE;a.initialLayout=VK_IMAGE_LAYOUT_UNDEFINED;a.finalLayout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+  a.loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;a.storeOp=VK_ATTACHMENT_STORE_OP_STORE;a.initialLayout=VK_IMAGE_LAYOUT_UNDEFINED;a.finalLayout=config.offscreen?VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
   a.stencilLoadOp=VK_ATTACHMENT_LOAD_OP_DONT_CARE;a.stencilStoreOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;
   VkAttachmentReference ref{0,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
   VkSubpassDescription sub{};sub.pipelineBindPoint=VK_PIPELINE_BIND_POINT_GRAPHICS;sub.colorAttachmentCount=1;sub.pColorAttachments=&ref;
@@ -182,9 +285,16 @@ private:
    VkFramebufferCreateInfo f{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};f.renderPass=pass;f.attachmentCount=1;f.pAttachments=&views[j];
    f.width=extent.width;f.height=extent.height;f.layers=1;
    check(vkCreateFramebuffer(device,&f,nullptr,&framebuffers[j]),"Create framebuffer");
-   finishes[j]=semaphore(device);
+   if(!config.offscreen)finishes[j]=semaphore(device);
   }
-  graphics();dirty=false;return true;
+  graphics("ui.frag.spv",raster);
+  if(uiRT)try{graphics("ui-rt.frag.spv",uiRTraster);}
+  catch(const std::exception& e){
+   if(uiRTraster)vkDestroyPipeline(device,uiRTraster,nullptr);
+   uiRTraster={};uiRT.reset();
+   std::cerr<<"UI hardware ray tracing unavailable: "<<e.what()<<'\n';
+  }
+  dirty=false;return true;
  }
  void destroyBuffer(Buffer& b){if(b.ptr)vkUnmapMemory(device,b.mem);if(b.handle)vkDestroyBuffer(device,b.handle,nullptr);if(b.mem)vkFreeMemory(device,b.mem,nullptr);}
 public:
@@ -192,11 +302,15 @@ public:
  ~Impl(){
   if(device){
    vkDeviceWaitIdle(device);destroySwap();
+   if(profile)vkDestroyQueryPool(device,profile,nullptr);
+   viewportRT.reset();uiRT.reset();
+   if(viewportRTpipeline)vkDestroyPipeline(device,viewportRTpipeline,nullptr);
+   if(viewportPipeline)vkDestroyPipeline(device,viewportPipeline,nullptr);
    if(compute)vkDestroyPipeline(device,compute,nullptr);
    if(layout)vkDestroyPipelineLayout(device,layout,nullptr);
    if(descPool)vkDestroyDescriptorPool(device,descPool,nullptr);
    if(dsl)vkDestroyDescriptorSetLayout(device,dsl,nullptr);
-   destroyBuffer(font);destroyBuffer(data);
+   destroyBuffer(viewportPixels);destroyBuffer(viewportGeometry);destroyBuffer(font);destroyBuffer(data);
    if(acquire)vkDestroySemaphore(device,acquire,nullptr);
    if(ready)vkDestroyFence(device,ready,nullptr);
    if(pool)vkDestroyCommandPool(device,pool,nullptr);
@@ -210,11 +324,17 @@ public:
  }
  void init(Config cfg){
   config=std::move(cfg);assets=config.assets;const bool validate=config.validation;
+  const bool wantHdr=config.output==OutputMode::hdr10&&config.shaderSet=="tensor";
+  if(wantHdr&&(!std::isfinite(config.referenceWhiteNits)||!std::isfinite(config.peakNits)||
+      config.referenceWhiteNits<1.f||config.peakNits<config.referenceWhiteNits||config.peakNits>10000.f))
+   throw std::invalid_argument("HDR requires 1 <= reference white <= peak <= 10000 nits");
   glfwSetErrorCallback([](int i,const char* why){std::cerr<<"GLFW "<<i<<": "<<why<<"\n";});
   if(owners==0&&!glfwInit())throw std::runtime_error("GLFW initialization failed; launch from a graphical session");
   ++owners;glfwOwned=true;
   if(!glfwVulkanSupported())throw std::runtime_error("No Vulkan runtime available");
+  glfwDefaultWindowHints();
   glfwWindowHint(GLFW_CLIENT_API,GLFW_NO_API);
+  if(config.offscreen)glfwWindowHint(GLFW_VISIBLE,GLFW_FALSE);
   window=glfwCreateWindow(860,720,config.title.c_str(),nullptr,nullptr);
   if(!window)throw std::runtime_error("Window open failed");
   glfwSetWindowSizeLimits(window,370,430,GLFW_DONT_CARE,GLFW_DONT_CARE);
@@ -288,9 +408,27 @@ public:
   uint32_t n=0;const char** names=glfwGetRequiredInstanceExtensions(&n);
   if(!names||!n)throw std::runtime_error("GLFW did not report Vulkan surface extensions");
   std::vector<const char*> exts(names,names+n);
+  if(wantHdr){
+   uint32_t extCount=0;
+   check(vkEnumerateInstanceExtensionProperties(nullptr,&extCount,nullptr),"Count instance extensions");
+   std::vector<VkExtensionProperties> available(extCount);
+   if(extCount)check(vkEnumerateInstanceExtensionProperties(nullptr,&extCount,available.data()),"Read instance extensions");
+   hdrColorSpace=std::any_of(available.begin(),available.end(),[](const auto& e){
+    return std::strcmp(e.extensionName,VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME)==0;
+   });
+   if(hdrColorSpace&&std::none_of(exts.begin(),exts.end(),[](auto e){
+    return std::strcmp(e,VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME)==0;
+   }))exts.push_back(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
+  }
   const char* layer="VK_LAYER_KHRONOS_validation";
   if(validate){if(!hasLayer(layer))throw std::runtime_error("Validation layer not installed");exts.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);}
   VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};ai.pApplicationName="SpatialUI Glass";ai.apiVersion=VK_API_VERSION_1_1;
+  const bool canRequestRT=(config.viewportRayTracing||config.uiHardwareRayTracing)&&config.shaderSet=="tensor";
+  if(canRequestRT){
+   uint32_t loader=VK_API_VERSION_1_0;
+   auto version=reinterpret_cast<PFN_vkEnumerateInstanceVersion>(vkGetInstanceProcAddr(nullptr,"vkEnumerateInstanceVersion"));
+   if(version&&version(&loader)==VK_SUCCESS&&loader>=VK_API_VERSION_1_2)ai.apiVersion=VK_API_VERSION_1_2;
+  }
   VkDebugUtilsMessengerCreateInfoEXT di{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
   di.messageSeverity=VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT|VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT;
   di.messageType=VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT|VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT|VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT;
@@ -319,54 +457,151 @@ public:
   }
   if(!gpu)throw std::runtime_error(config.float64?"Need Vulkan graphics, compute, presentation, and shaderFloat64":"Need Vulkan graphics, compute, and presentation");
   VkPhysicalDeviceProperties props{};vkGetPhysicalDeviceProperties(gpu,&props);std::cout<<"Vulkan device: "<<props.deviceName<<std::endl;
+  std::vector<VkExtensionProperties> available;
+  if(hdrColorSpace||canRequestRT){
+   uint32_t devExtCount=0;
+   check(vkEnumerateDeviceExtensionProperties(gpu,nullptr,&devExtCount,nullptr),"Count device extensions");
+   available.resize(devExtCount);
+   if(devExtCount)check(vkEnumerateDeviceExtensionProperties(gpu,nullptr,&devExtCount,available.data()),"Read device extensions");
+  }
+  const auto hasExtension=[&](const char* name){return std::any_of(available.begin(),available.end(),[&](const auto& e){
+   return std::strcmp(e.extensionName,name)==0;
+  });};
+  const bool metadataAvailable=hdrColorSpace&&hasExtension(VK_EXT_HDR_METADATA_EXTENSION_NAME);
+  std::vector<const char*> deviceExtensions{VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+  if(metadataAvailable)deviceExtensions.push_back(VK_EXT_HDR_METADATA_EXTENSION_NAME);
+  const std::array rtExtensions{VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME,VK_KHR_RAY_QUERY_EXTENSION_NAME};
+  VkPhysicalDeviceRayQueryFeaturesKHR ray{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
+  VkPhysicalDeviceAccelerationStructureFeaturesKHR acceleration{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
+  VkPhysicalDeviceBufferDeviceAddressFeatures addresses{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES};
+  ray.pNext=&acceleration;acceleration.pNext=&addresses;
+  if(canRequestRT&&ai.apiVersion>=VK_API_VERSION_1_2&&props.apiVersion>=VK_API_VERSION_1_2&&
+     std::all_of(rtExtensions.begin(),rtExtensions.end(),hasExtension)){
+   VkPhysicalDeviceFeatures2 queried{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};queried.pNext=&ray;
+   vkGetPhysicalDeviceFeatures2(gpu,&queried);
+   rayQueryEnabled=ray.rayQuery&&acceleration.accelerationStructure&&addresses.bufferDeviceAddress;
+   if(rayQueryEnabled){
+    deviceExtensions.insert(deviceExtensions.end(),rtExtensions.begin(),rtExtensions.end());
+    // Only enable the features this renderer actually uses.
+    ray={VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR,&acceleration,VK_TRUE};
+    acceleration={VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,&addresses,VK_TRUE};
+    addresses={VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES,nullptr,VK_TRUE};
+   }
+  }
   float priority=1.f;VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};qi.queueFamilyIndex=family;qi.queueCount=1;qi.pQueuePriorities=&priority;
-  VkPhysicalDeviceFeatures feats{};feats.shaderFloat64=config.float64?VK_TRUE:VK_FALSE;const char* sw=VK_KHR_SWAPCHAIN_EXTENSION_NAME;
-  VkDeviceCreateInfo d{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};d.queueCreateInfoCount=1;d.pQueueCreateInfos=&qi;d.enabledExtensionCount=1;d.ppEnabledExtensionNames=&sw;d.pEnabledFeatures=&feats;
+  VkPhysicalDeviceFeatures feats{};feats.shaderFloat64=config.float64?VK_TRUE:VK_FALSE;
+  VkDeviceCreateInfo d{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};d.queueCreateInfoCount=1;d.pQueueCreateInfos=&qi;
+  d.enabledExtensionCount=uint32_t(deviceExtensions.size());d.ppEnabledExtensionNames=deviceExtensions.data();d.pEnabledFeatures=&feats;
+  if(rayQueryEnabled)d.pNext=&ray;
   check(vkCreateDevice(gpu,&d,nullptr,&device),"Create Glass device");vkGetDeviceQueue(device,family,0,&queue);
+  if(config.gpuTimestamps){
+   uint32_t count=0;vkGetPhysicalDeviceQueueFamilyProperties(gpu,&count,nullptr);
+   std::vector<VkQueueFamilyProperties> families(count);vkGetPhysicalDeviceQueueFamilyProperties(gpu,&count,families.data());
+   timeBits=families[family].timestampValidBits;nanosPerTick=props.limits.timestampPeriod;
+   if(timeBits){
+    VkQueryPoolCreateInfo pq{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};pq.queryType=VK_QUERY_TYPE_TIMESTAMP;pq.queryCount=2;
+    check(vkCreateQueryPool(device,&pq,nullptr,&profile),"Create GPU timing queries");
+   }
+  }
+  if(metadataAvailable)setHdrMetadata=reinterpret_cast<PFN_vkSetHdrMetadataEXT>(vkGetDeviceProcAddr(device,"vkSetHdrMetadataEXT"));
   VkCommandPoolCreateInfo po{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};po.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;po.queueFamilyIndex=family;
   check(vkCreateCommandPool(device,&po,nullptr,&pool),"Create command pool");
   VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};ca.commandPool=pool;ca.commandBufferCount=1;
   check(vkAllocateCommandBuffers(device,&ca,&cmd),"Allocate command buffer");
   VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};fi.flags=VK_FENCE_CREATE_SIGNALED_BIT;check(vkCreateFence(device,&fi,nullptr,&ready),"Create fence");
   acquire=semaphore(device);
-  makeBuffer(data,stateWords*sizeof(uint32_t));makeFont();
-  std::array<VkDescriptorSetLayoutBinding,2> binds{{
+  const bool viewportHardware=rayQueryEnabled&&config.viewportRayTracing;
+  const bool tensorHardware=rayQueryEnabled&&config.uiHardwareRayTracing;
+  useUiHardware=tensorHardware;
+  VkBufferUsageFlags sceneUsage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+  if(tensorHardware)sceneUsage|=VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT|VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+  makeBuffer(data,(stateWords+(tensorHardware?uiRayWords:0))*sizeof(uint32_t),sceneUsage);makeFont();
+  const uint32_t descriptorCount=config.shaderSet=="tensor"?4u:2u;
+  if(descriptorCount==4){makeBuffer(viewportGeometry,4);makeBuffer(viewportPixels,4);}
+  const VkDescriptorSetLayoutBinding basic[]{
    {0,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,nullptr},
-   {1,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_FRAGMENT_BIT,nullptr}
-  }};
-  VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};dl.bindingCount=2;dl.pBindings=binds.data();
+   {1,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_FRAGMENT_BIT,nullptr},
+   {2,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr},
+   {3,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,nullptr}
+  };
+  std::vector<VkDescriptorSetLayoutBinding> binds(basic,basic+descriptorCount);
+  if(viewportHardware)binds.push_back({4,VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr});
+  if(tensorHardware)binds.push_back({5,VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,1,VK_SHADER_STAGE_FRAGMENT_BIT,nullptr});
+  VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+  dl.bindingCount=uint32_t(binds.size());dl.pBindings=binds.data();
   check(vkCreateDescriptorSetLayout(device,&dl,nullptr,&dsl),"Create descriptor layout");
-  VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,2};
-  VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};dp.maxSets=1;dp.poolSizeCount=1;dp.pPoolSizes=&ps;
+  const uint32_t numAcceleration=unsigned(viewportHardware)+unsigned(tensorHardware);
+  const VkDescriptorPoolSize ps[]={{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,descriptorCount},{VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,numAcceleration}};
+  VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};dp.maxSets=1;dp.poolSizeCount=numAcceleration?2u:1u;dp.pPoolSizes=ps;
   check(vkCreateDescriptorPool(device,&dp,nullptr,&descPool),"Create descriptor pool");
   VkDescriptorSetAllocateInfo de{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};de.descriptorPool=descPool;de.descriptorSetCount=1;de.pSetLayouts=&dsl;
   check(vkAllocateDescriptorSets(device,&de,&set),"Allocate scene descriptors");
-  std::array<VkDescriptorBufferInfo,2> bufs{{{data.handle,0,VK_WHOLE_SIZE},{font.handle,0,VK_WHOLE_SIZE}}};
-  std::array<VkWriteDescriptorSet,2> wr{};
-  for(uint32_t j=0;j<2;j++){wr[j].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;wr[j].dstSet=set;wr[j].dstBinding=j;wr[j].descriptorCount=1;wr[j].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;wr[j].pBufferInfo=&bufs[j];}
-  vkUpdateDescriptorSets(device,2,wr.data(),0,nullptr);
+  std::array<VkDescriptorBufferInfo,4> bufs{{{data.handle,0,VK_WHOLE_SIZE},{font.handle,0,VK_WHOLE_SIZE},
+   {viewportGeometry.handle,0,VK_WHOLE_SIZE},{viewportPixels.handle,0,VK_WHOLE_SIZE}}};
+  std::array<VkWriteDescriptorSet,4> wr{};
+  for(uint32_t j=0;j<descriptorCount;j++){wr[j].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;wr[j].dstSet=set;wr[j].dstBinding=j;wr[j].descriptorCount=1;wr[j].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;wr[j].pBufferInfo=&bufs[j];}
+  vkUpdateDescriptorSets(device,descriptorCount,wr.data(),0,nullptr);
+  if(tensorHardware)try{
+   uiRT=std::make_unique<detail::UiRayTrace>(device,gpu,data.handle,stateWords*sizeof(uint32_t),uiRayBoxes);
+   const auto accel=uiRT->handle();
+   VkWriteDescriptorSetAccelerationStructureKHR ref{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
+   ref.accelerationStructureCount=1;ref.pAccelerationStructures=&accel;
+   VkWriteDescriptorSet bind{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+   bind.pNext=&ref;bind.dstSet=set;bind.dstBinding=5;bind.descriptorCount=1;bind.descriptorType=VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+   vkUpdateDescriptorSets(device,1,&bind,0,nullptr);
+  }catch(const std::exception& e){std::cerr<<"UI hardware ray tracing unavailable: "<<e.what()<<'\n';}
+
   VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(Frame)};
   VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};pl.setLayoutCount=1;pl.pSetLayouts=&dsl;pl.pushConstantRangeCount=1;pl.pPushConstantRanges=&push;
   check(vkCreatePipelineLayout(device,&pl,nullptr,&layout),"Create pipeline layout");
   pipelines();makeSwap();
  }
  bool frame(std::optional<Input> step={},const fs::path& capture={}){
+  const auto cpuStart=Clock::now();
   glfwPollEvents(); if(glfwWindowShouldClose(window))return false;
-  if((dirty||!chain)&&!makeSwap()){glfwWaitEventsTimeout(.10);return false;}
+  if((dirty||!pass)&&!makeSwap()){glfwWaitEventsTimeout(.10);return false;}
   check(vkWaitForFences(device,1,&ready,VK_TRUE,UINT64_MAX),"Wait for frame");
+  double gpuRender=0;
+  if(profileReady){
+   uint64_t ticks[2]{};
+   check(vkGetQueryPoolResults(device,profile,0,2,sizeof(ticks),ticks,sizeof(uint64_t),VK_QUERY_RESULT_64_BIT),"Read GPU timing");
+   const uint64_t wrap=timeBits>=64?UINT64_MAX:(uint64_t(1)<<timeBits)-1;
+   gpuRender=double((ticks[1]-ticks[0])&wrap)*nanosPerTick/1.e6;
+  }
+  if(rayGeometryDirty){
+   rayGeometryDirty=false;rayPoseDirty=0;
+   try{
+    auto next=std::make_unique<detail::ViewportRayTrace>(device,gpu,
+      std::span(static_cast<const uint32_t*>(viewportGeometry.ptr),viewportWords),viewportSlots);
+    const auto as=next->handle();
+    VkWriteDescriptorSetAccelerationStructureKHR accel{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
+    accel.accelerationStructureCount=1;accel.pAccelerationStructures=&as;
+    VkWriteDescriptorSet binding{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};binding.pNext=&accel;
+    binding.dstSet=set;binding.dstBinding=4;binding.descriptorCount=1;binding.descriptorType=VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+    vkUpdateDescriptorSets(device,1,&binding,0,nullptr);
+    viewportRT=std::move(next);
+   }catch(const std::exception& error){
+    viewportRT.reset();
+    vkDestroyPipeline(device,viewportRTpipeline,nullptr);viewportRTpipeline={};
+    std::cerr<<"Viewport ray queries disabled: "<<error.what()<<'\n';
+   }
+  }else if(rayPoseDirty&&viewportRT){
+   viewportRT->refresh(std::span(static_cast<const uint32_t*>(viewportGeometry.ptr),viewportWords),rayPoseDirty);
+   rayPoseDirty=0;
+  }
   if(!capture.empty()){
    if(!canCapture||(format!=VK_FORMAT_B8G8R8A8_SRGB&&format!=VK_FORMAT_R8G8B8A8_SRGB&&format!=VK_FORMAT_B8G8R8A8_UNORM&&format!=VK_FORMAT_R8G8B8A8_UNORM))
     throw std::runtime_error("Surface does not support capturing a standard RGBA frame");
    if(!readback.handle)makeBuffer(readback,VkDeviceSize(extent.width)*extent.height*4,VK_BUFFER_USAGE_TRANSFER_DST_BIT);
   }
-  uint32_t image=0;VkResult ac=vkAcquireNextImageKHR(device,chain,UINT64_MAX,acquire,VK_NULL_HANDLE,&image);
+  uint32_t image=0;VkResult ac=config.offscreen?VK_SUCCESS:vkAcquireNextImageKHR(device,chain,UINT64_MAX,acquire,VK_NULL_HANDLE,&image);
   if(ac==VK_ERROR_OUT_OF_DATE_KHR){dirty=true;return false;}
   if(ac!=VK_SUBOPTIMAL_KHR)check(ac,"Acquire window image");
   double x,y;glfwGetCursorPos(window,&x,&y);
   int w=1,h=1;glfwGetWindowSize(window,&w,&h);
   Frame f{};f.event[0]=-1;
   f.viewport[0]=float(extent.width);f.viewport[1]=float(extent.height);
-  auto now=Clock::now();f.viewport[2]=std::chrono::duration<float>(now-begin).count();f.viewport[3]=std::max(.001f,std::chrono::duration<float>(now-last).count());last=now;
+  auto now=Clock::now();const auto interval=std::chrono::duration<double,std::milli>(now-last).count();f.viewport[2]=std::chrono::duration<float>(now-begin).count();f.viewport[3]=std::max(.001f,std::chrono::duration<float>(now-last).count());last=now;
   if(step){
    f.event[0]=step->key;f.event[1]=step->mouse==Pointer::press;f.event[2]=step->mouse==Pointer::release;
    if(step->delta>0)f.viewport[3]=step->delta;
@@ -383,42 +618,67 @@ public:
   if(f.event[0]==26){f.event[3]=1;f.event[0]=-1;}
   f.pointer[0]=float(x)*float(extent.width)/float(std::max(w,1));f.pointer[1]=float(y)*float(extent.height)/float(std::max(h,1));
   f.pointer[2]=(format==VK_FORMAT_B8G8R8A8_SRGB||format==VK_FORMAT_R8G8B8A8_SRGB)?1.f:0.f;
+  f.outputColor[0]=(hdrOutput||offscreenPQ)?1.f:0.f;
+  f.outputColor[1]=config.referenceWhiteNits;f.outputColor[2]=config.peakNits;
+  const bool uiRays=uiHardwareRayTracingActive();
+  f.outputColor[3]=uiRays?1.f:0.f;
   check(vkResetFences(device,1,&ready),"Reset frame fence");check(vkResetCommandBuffer(cmd,0),"Reset commands");
   VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};bi.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
   check(vkBeginCommandBuffer(cmd,&bi),"Record Glass frame");
+  if(profile){
+   vkCmdResetQueryPool(cmd,profile,0,2);
+   vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,profile,0);
+  }
   VkMemoryBarrier m{VK_STRUCTURE_TYPE_MEMORY_BARRIER};m.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_HOST_WRITE_BIT;m.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
   vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_HOST_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,0,1,&m,0,nullptr,0,nullptr);
   vkCmdPushConstants(cmd,layout,VK_SHADER_STAGE_COMPUTE_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(f),&f);
   vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,compute);
   vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,layout,0,1,&set,0,nullptr);
   vkCmdDispatch(cmd,1,1,1);
+  if(uiRays)uiRT->record(cmd);
+  if(viewportSlots){
+   m.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;m.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+   vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,0,1,&m,0,nullptr,0,nullptr);
+   if(viewportRT)viewportRT->record(cmd);
+   vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,viewportRT?viewportRTpipeline:viewportPipeline);
+   constexpr VkDeviceSize viewportDispatch=13240*sizeof(uint32_t);
+   vkCmdDispatchIndirect(cmd,data.handle,viewportDispatch);
+  }
   m.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;m.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_HOST_READ_BIT;
   vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT|VK_PIPELINE_STAGE_HOST_BIT,0,1,&m,0,nullptr,0,nullptr);
   VkClearValue clear{};clear.color.float32[3]=1.f;
   VkRenderPassBeginInfo pi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};pi.renderPass=pass;pi.framebuffer=framebuffers[image];pi.renderArea.extent=extent;pi.clearValueCount=1;pi.pClearValues=&clear;
-  vkCmdBeginRenderPass(cmd,&pi,VK_SUBPASS_CONTENTS_INLINE);vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,raster);
+  vkCmdBeginRenderPass(cmd,&pi,VK_SUBPASS_CONTENTS_INLINE);vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,uiRays?uiRTraster:raster);
   vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,0,1,&set,0,nullptr);
   VkViewport vp{0,0,float(extent.width),float(extent.height),0,1};VkRect2D sc{{0,0},extent};
   vkCmdSetViewport(cmd,0,1,&vp);vkCmdSetScissor(cmd,0,1,&sc);vkCmdDraw(cmd,3,1,0,0);vkCmdEndRenderPass(cmd);
+  if(profile)vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,profile,1);
   if(!capture.empty()){
    VkImageMemoryBarrier ib{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
    ib.srcAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;ib.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
-   ib.oldLayout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;ib.newLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+   ib.oldLayout=config.offscreen?VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;ib.newLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
    ib.srcQueueFamilyIndex=ib.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;ib.image=images[image];ib.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
    vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,0,nullptr,1,&ib);
    VkBufferImageCopy copy{};copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};copy.imageExtent={extent.width,extent.height,1};
    vkCmdCopyImageToBuffer(cmd,images[image],VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,readback.handle,1,&copy);
-   ib.srcAccessMask=VK_ACCESS_TRANSFER_READ_BIT;ib.dstAccessMask=0;ib.oldLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;ib.newLayout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
    VkMemoryBarrier host{VK_STRUCTURE_TYPE_MEMORY_BARRIER};host.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;host.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
-   vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&host,0,nullptr,1,&ib);
+   if(config.offscreen)vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&host,0,nullptr,0,nullptr);
+   else{
+    ib.srcAccessMask=VK_ACCESS_TRANSFER_READ_BIT;ib.dstAccessMask=0;ib.oldLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;ib.newLayout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&host,0,nullptr,1,&ib);
+   }
   }
   check(vkEndCommandBuffer(cmd),"End Glass commands");
   VkPipelineStageFlags wait=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-  VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};si.waitSemaphoreCount=1;si.pWaitSemaphores=&acquire;si.pWaitDstStageMask=&wait;
-  si.commandBufferCount=1;si.pCommandBuffers=&cmd;si.signalSemaphoreCount=1;si.pSignalSemaphores=&finishes[image];
+  VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+  if(!config.offscreen){si.waitSemaphoreCount=1;si.pWaitSemaphores=&acquire;si.pWaitDstStageMask=&wait;si.signalSemaphoreCount=1;si.pSignalSemaphores=&finishes[image];}
+  si.commandBufferCount=1;si.pCommandBuffers=&cmd;
   check(vkQueueSubmit(queue,1,&si,ready),"Submit Glass frame");
+  profileReady=profile!=VK_NULL_HANDLE;
+  if(!config.offscreen){
   VkPresentInfoKHR pr{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};pr.waitSemaphoreCount=1;pr.pWaitSemaphores=&finishes[image];pr.swapchainCount=1;pr.pSwapchains=&chain;pr.pImageIndices=&image;
   auto present=vkQueuePresentKHR(queue,&pr);if(present==VK_ERROR_OUT_OF_DATE_KHR||present==VK_SUBOPTIMAL_KHR||ac==VK_SUBOPTIMAL_KHR)dirty=true;else check(present,"Present Glass");
+  }
   if(!capture.empty()){
    this->wait();std::ofstream out(capture,std::ios::binary);if(!out)throw std::runtime_error("Unable to write capture");
    out<<"P6\n"<<extent.width<<" "<<extent.height<<"\n255\n";
@@ -431,10 +691,22 @@ public:
    }
    if(!out)throw std::runtime_error("Capture write failed");
   }
+  measured={interval,std::chrono::duration<double,std::milli>(Clock::now()-cpuStart).count(),
+   extent.width,extent.height,config.offscreen?0u:uint32_t(images.size()),data.allocation,font.allocation,
+   viewportGeometry.allocation+viewportPixels.allocation,readback.allocation,false,false,gpuRender};
   return true;
  }
+ bool viewportRayTracingActive()const{return bool(viewportRT);}
+ bool uiHardwareRayTracingAvailable()const{return bool(uiRT)&&uiRTraster!=VK_NULL_HANDLE;}
+ bool uiHardwareRayTracingActive()const{
+  return useUiHardware&&uiHardwareRayTracingAvailable()&&static_cast<const uint32_t*>(data.ptr)[uiRayPolicy]!=0u;
+ }
+ void setUiHardwareRayTracing(bool on){useUiHardware=on;}
+ Diagnostics diagnostics()const{
+  auto result=measured;result.hdr10Active=hdrOutput;result.hdrMetadataActive=hdrMetadataSent;return result;
+ }
  bool closed()const{return glfwWindowShouldClose(window)!=0;}
- void resize(int w,int h){glfwSetWindowSize(window,w,h);dirty=true;}
+ void resize(int w,int h){if(config.offscreen)throw std::logic_error("Offscreen drawable has a fixed extent");glfwSetWindowSize(window,w,h);dirty=true;}
  void wait(){check(vkWaitForFences(device,1,&ready,VK_TRUE,UINT64_MAX),"Wait for Glass result");}
  const uint32_t* state(){wait();return static_cast<const uint32_t*>(data.ptr);}
  void update(std::size_t off,std::span<const uint32_t> dataWords){
@@ -442,6 +714,53 @@ public:
   if(dataWords.empty())return;
   wait();
   std::memcpy(static_cast<uint32_t*>(data.ptr)+off,dataWords.data(),dataWords.size_bytes());
+ }
+ void viewportData(std::span<const uint32_t> words,unsigned slots){
+  if(config.shaderSet!="tensor"||(viewportSlots&&viewportSlots!=slots)||slots<1||slots>4||words.size()<slots*64u||words.size()>32000000u)
+   throw std::invalid_argument("Invalid viewport upload");
+  wait();
+  Buffer geo{},pixels{};
+  try{
+   makeBuffer(geo,words.size_bytes());
+   std::memcpy(geo.ptr,words.data(),words.size_bytes());
+   if(!viewportSlots){
+    makeBuffer(pixels,VkDeviceSize(slots)*1024*1024*4,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,false);
+    VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+    Module compiled{device,shader("viewport.comp.spv")};
+    stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;stage.module=compiled.m;stage.pName="main";
+    VkComputePipelineCreateInfo p{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};p.stage=stage;p.layout=layout;
+    check(vkCreateComputePipelines(device,VK_NULL_HANDLE,1,&p,nullptr,&viewportPipeline),"Create Viewport3D Vulkan pipeline");
+    if(rayQueryEnabled&&config.viewportRayTracing){
+     try{
+      Module rtCompiled{device,shader("viewport-rt.comp.spv")};p.stage.module=rtCompiled.m;
+      check(vkCreateComputePipelines(device,VK_NULL_HANDLE,1,&p,nullptr,&viewportRTpipeline),"Create ray-query viewport pipeline");
+     }catch(const std::exception& error){
+      if(viewportRTpipeline)vkDestroyPipeline(device,viewportRTpipeline,nullptr);
+      viewportRTpipeline={};
+      std::cerr<<"Viewport ray queries disabled: "<<error.what()<<'\n';
+     }
+    }
+   }
+  }catch(...){destroyBuffer(geo);destroyBuffer(pixels);throw;}
+  destroyBuffer(viewportGeometry);viewportGeometry=geo;
+  if(!viewportSlots){destroyBuffer(viewportPixels);viewportPixels=pixels;}
+  std::array<VkDescriptorBufferInfo,2> buffers{{{viewportGeometry.handle,0,VK_WHOLE_SIZE},{viewportPixels.handle,0,VK_WHOLE_SIZE}}};
+  std::array<VkWriteDescriptorSet,2> update{};
+  for(unsigned i=0;i<2;++i){
+   update[i].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;update[i].dstSet=set;update[i].dstBinding=2+i;
+   update[i].descriptorCount=1;update[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;update[i].pBufferInfo=&buffers[i];
+  }
+  vkUpdateDescriptorSets(device,2,update.data(),0,nullptr);
+  viewportWords=words.size();viewportSlots=slots;rayGeometryDirty=viewportRTpipeline!=VK_NULL_HANDLE;
+ }
+ void writeViewport(std::size_t off,std::span<const uint32_t> words){
+  if(!viewportSlots||off>viewportWords||words.size()>viewportWords-off)throw std::out_of_range("Viewport data range");
+  if(words.empty())return;
+  wait();
+  auto* geometry=static_cast<uint32_t*>(viewportGeometry.ptr);
+  if(viewportRTpipeline)for(unsigned i=0;i<viewportSlots;++i)
+   if(off<geometry[i*64+22]&&off+words.size()>geometry[i*64+21])rayPoseDirty|=1u<<i;
+  std::memcpy(geometry+off,words.data(),words.size_bytes());
  }
  void updateFont(std::size_t off,std::span<const uint32_t> words){
   if(off>fontWords||words.size()>fontWords-off)throw std::out_of_range("Font buffer update");
@@ -469,10 +788,17 @@ Runtime::~Runtime()=default;
 bool Runtime::frame(std::optional<Input> in,const fs::path& capture){return p_->frame(in,capture);}
 bool Runtime::closed()const{return p_->closed();}
 void Runtime::resize(int w,int h){p_->resize(w,h);}
+void Runtime::viewportData(std::span<const uint32_t> words,unsigned slots){p_->viewportData(words,slots);}
+void Runtime::writeViewport(std::size_t off,std::span<const uint32_t> words){p_->writeViewport(off,words);}
 void Runtime::updateFont(std::size_t off,std::span<const uint32_t> value){p_->updateFont(off,value);}
 void Runtime::clipboard(std::string_view value){p_->clipboard(value);}
 std::string Runtime::clipboard()const{return p_->clipboard();}
 Input Runtime::lastInput()const{return p_->lastInput();}
+Diagnostics Runtime::diagnostics()const{return p_->diagnostics();}
+bool Runtime::viewportRayTracingActive()const{return p_->viewportRayTracingActive();}
+bool Runtime::uiHardwareRayTracingAvailable()const{return p_->uiHardwareRayTracingAvailable();}
+bool Runtime::uiHardwareRayTracingActive()const{return p_->uiHardwareRayTracingActive();}
+void Runtime::setUiHardwareRayTracing(bool on){p_->setUiHardwareRayTracing(on);}
 void Runtime::textKeyFilter(std::function<bool(int,int,int)> f){p_->textKeyFilter(std::move(f));}
 std::uintptr_t Runtime::x11Window()const{return p_->x11Window();}
 void Runtime::fixedDelta(float dt){p_->fixedDelta(dt);}
@@ -482,7 +808,6 @@ void Runtime::update(std::size_t off,std::span<const uint32_t> a){p_->update(off
 std::span<const uint32_t> Runtime::state(){return {p_->state(),stateWords};}
 int Runtime::validationErrors()const{return p_->validationErrors();}
 fs::path Runtime::executableDirectory(const char* arg){
- std::error_code ec;auto exe=fs::read_symlink("/proc/self/exe",ec);
- return (ec?fs::absolute(arg):exe).parent_path();
+ return core::executableDirectory(arg);
 }
 }

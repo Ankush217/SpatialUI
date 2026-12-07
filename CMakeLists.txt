@@ -16,9 +16,9 @@ option(SPATIALUI_REGISTER_GPU_TESTS "Register windowed Vulkan tests with CTest" 
 option(SPATIALUI_BUILD_ILLUSTRATED_FILM "Build the optional SVG illustration and film layer" OFF)
 
 find_package(Vulkan 1.3 REQUIRED)
-find_package(glfw3 CONFIG REQUIRED)
+find_package(glfw3 3.4 CONFIG REQUIRED)
 find_package(Freetype REQUIRED)
-find_program(GLSLC glslc HINTS "${VULKAN_SDK}/Bin" REQUIRED)
+find_program(GLSLC glslc HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin" REQUIRED)
 
 if(SPATIALUI_REGISTER_GPU_TESTS)
     enable_testing()
@@ -35,7 +35,10 @@ if(SPATIALUI_BUILD_ILLUSTRATED_FILM)
     add_executable(SpatialPondFilm examples/pond_film.cpp)
     target_link_libraries(SpatialPondFilm PRIVATE SpatialUI::Illustration)
     set_target_properties(SpatialPondFilm PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/illustration")
-    configure_file(examples/assets/pond-art.svg "${CMAKE_BINARY_DIR}/bin/illustration/pond-art.svg" COPYONLY)
+    add_custom_target(SpatialPondFilm_art
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:SpatialPondFilm>"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/examples/assets/pond-art.svg" "$<TARGET_FILE_DIR:SpatialPondFilm>/pond-art.svg" VERBATIM)
+    add_dependencies(SpatialPondFilm SpatialPondFilm_art)
     enable_testing()
     add_test(NAME illustrated_film COMMAND SpatialPondFilm --verify)
     add_test(NAME illustrated_film_budget COMMAND ${CMAKE_COMMAND} "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}" -P "${CMAKE_CURRENT_SOURCE_DIR}/test/IllustratedFilmBudget.cmake")
@@ -82,6 +85,28 @@ if(SPATIALUI_BUILD_GLASS)
                 DEPENDS "${input}" ${includes} VERBATIM)
             list(APPEND outputs "${output}")
         endforeach()
+        if(program STREQUAL "tensor")
+            set(input "${shader}/tensor/ui.frag")
+            set(output "${store}/tensor/ui-rt.frag.spv")
+            add_custom_command(OUTPUT "${output}"
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "${store}/tensor"
+                COMMAND "${GLSLC}" "${input}" -DSPATIALUI_UI_RT=1 -o "${output}" --target-env=vulkan1.2
+                DEPENDS "${input}" ${includes} VERBATIM)
+            list(APPEND outputs "${output}")
+            set(input "${shader}/tensor/viewport.comp")
+            set(output "${store}/tensor/viewport.comp.spv")
+            add_custom_command(OUTPUT "${output}"
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "${store}/tensor"
+                COMMAND "${GLSLC}" "${input}" -o "${output}" --target-env=vulkan1.1
+                DEPENDS "${input}" ${includes} VERBATIM)
+            list(APPEND outputs "${output}")
+            set(output "${store}/tensor/viewport-rt.comp.spv")
+            add_custom_command(OUTPUT "${output}"
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "${store}/tensor"
+                COMMAND "${GLSLC}" "${input}" -DSPATIALUI_VIEWPORT_RT=1 -o "${output}" --target-env=vulkan1.2
+                DEPENDS "${input}" ${includes} VERBATIM)
+            list(APPEND outputs "${output}")
+        endif()
         add_custom_target(SpatialUIGlassShaders_${program} DEPENDS ${outputs})
     endforeach()
     # Wire one app to the toolkit and copy the standard shaders and font.
@@ -118,9 +143,25 @@ if(SPATIALUI_BUILD_GLASS)
     endfunction()
     if(SPATIALUI_BUILD_TENSOR)
         find_package(PkgConfig REQUIRED)
-        pkg_check_modules(SPATIAL_TEXT REQUIRED IMPORTED_TARGET pangoft2 gio-2.0 atspi-2 gtk+-3.0)
-        add_library(SpatialUITensor STATIC src/Tensor/Scene.cpp src/Tensor/TextEngine.cpp src/Tensor/Replay.cpp src/Tensor/Accessibility.cpp src/Tensor/Ime.cpp src/Tensor/Document.cpp src/Tensor/Film.cpp)
-        target_link_libraries(SpatialUITensor PRIVATE PkgConfig::SPATIAL_TEXT Freetype::Freetype)
+        pkg_check_modules(SPATIAL_TEXT REQUIRED IMPORTED_TARGET pangoft2 fontconfig glib-2.0)
+        if(WIN32)
+            set(spatial_ime src/Tensor/ImeFallback.cpp)
+        elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            pkg_check_modules(SPATIAL_DESKTOP REQUIRED IMPORTED_TARGET gio-2.0 atspi-2 gtk+-3.0)
+            set(spatial_ime src/Tensor/Ime.cpp)
+        else()
+            set(spatial_ime src/Tensor/ImeFallback.cpp)
+        endif()
+        pkg_check_modules(SPATIAL_ASSET REQUIRED IMPORTED_TARGET gdk-pixbuf-2.0)
+        enable_language(C)
+        find_package(glm CONFIG REQUIRED)
+        add_library(SpatialUITensor STATIC src/Tensor/Scene.cpp src/Tensor/TextEngine.cpp src/Tensor/Replay.cpp src/Tensor/Accessibility.cpp ${spatial_ime} src/Tensor/Document.cpp src/Tensor/Film.cpp src/Tensor/Viewport3D.cpp src/Tensor/Asset.cpp third_party/ufbx/ufbx.c)
+        target_include_directories(SpatialUITensor PRIVATE third_party/cgltf third_party/ufbx)
+        target_link_libraries(SpatialUITensor PRIVATE PkgConfig::SPATIAL_TEXT PkgConfig::SPATIAL_ASSET Freetype::Freetype glm::glm)
+        if(TARGET PkgConfig::SPATIAL_DESKTOP)
+            target_link_libraries(SpatialUITensor PRIVATE PkgConfig::SPATIAL_DESKTOP)
+            target_compile_definitions(SpatialUITensor PRIVATE SPATIALUI_ATSPI=1)
+        endif()
         add_library(SpatialUI::Tensor ALIAS SpatialUITensor)
         target_link_libraries(SpatialUITensor PUBLIC SpatialUI::Glass PRIVATE glfw)
         function(spatialui_use_tensor target)
@@ -139,6 +180,9 @@ if(SPATIALUI_BUILD_GLASS)
         add_executable(SpatialStudio examples/studio.cpp)
         set_target_properties(SpatialStudio PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/studio")
         spatialui_use_tensor(SpatialStudio)
+        add_executable(SpatialLightingLab examples/lighting_lab.cpp)
+        set_target_properties(SpatialLightingLab PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/lighting")
+        spatialui_use_tensor(SpatialLightingLab)
         foreach(entry IN ITEMS "SpatialScrollLab;scroll_lab;scroll" "SpatialPaletteLab;palette_lab;palette" "SpatialShelfLab;shelf_lab;shelf" "SpatialDataLab;data_lab;data" "SpatialDocument;document;document")
             list(GET entry 0 lab_target)
             list(GET entry 1 lab_source)
@@ -162,7 +206,31 @@ if(SPATIALUI_BUILD_GLASS)
         add_executable(SpatialVectorFilm examples/vector_film.cpp)
         set_target_properties(SpatialVectorFilm PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/film")
         spatialui_use_tensor(SpatialVectorFilm)
+        add_executable(SpatialViewport3D examples/viewport3d.cpp)
+        set_target_properties(SpatialViewport3D PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/viewport")
+        spatialui_use_tensor(SpatialViewport3D)
+        add_custom_target(SpatialViewport3D_models
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:SpatialViewport3D>"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/examples/assets/orbit-rover.glb" "$<TARGET_FILE_DIR:SpatialViewport3D>/orbit-rover.glb"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/examples/assets/rig-prism.glb" "$<TARGET_FILE_DIR:SpatialViewport3D>/rig-prism.glb" VERBATIM)
+        add_dependencies(SpatialViewport3D SpatialViewport3D_models)
         if(SPATIALUI_REGISTER_GPU_TESTS)
+            add_test(NAME tensor_timeline_workflow_gpu COMMAND SpatialTimeline --self-test)
+            add_test(NAME tensor_lighting_gpu COMMAND SpatialLightingLab --self-test)
+            add_test(NAME tensor_lighting_optional_rt_gpu COMMAND SpatialLightingLab --self-test --hardware-rt --offscreen)
+            set_tests_properties(tensor_lighting_gpu tensor_lighting_optional_rt_gpu PROPERTIES TIMEOUT 240)
+            set_tests_properties(tensor_timeline_workflow_gpu PROPERTIES TIMEOUT 240)
+            add_test(NAME tensor_viewport3d_textured_import COMMAND SpatialViewport3D --info)
+            set_tests_properties(tensor_viewport3d_textured_import PROPERTIES LABELS portable
+                PASS_REGULAR_EXPRESSION "1 textures" TIMEOUT 30)
+            add_test(NAME tensor_viewport3d_rig_import COMMAND SpatialViewport3D --info --model "$<TARGET_FILE_DIR:SpatialViewport3D>/rig-prism.glb")
+            set_tests_properties(tensor_viewport3d_rig_import PROPERTIES LABELS portable
+                PASS_REGULAR_EXPRESSION "Clip 0:" TIMEOUT 30)
+            add_test(NAME tensor_viewport3d_gpu COMMAND SpatialViewport3D --self-test)
+            add_test(NAME tensor_viewport3d_rig_gpu COMMAND SpatialViewport3D --asset-self-test)
+            set_tests_properties(tensor_viewport3d_gpu tensor_viewport3d_rig_gpu PROPERTIES TIMEOUT 240)
             add_test(NAME tensor_film_gpu COMMAND SpatialVectorFilm --verify)
             set_tests_properties(tensor_film_gpu PROPERTIES TIMEOUT 240)
             add_test(NAME tensor_prism_gpu COMMAND SpatialPrism --self-test)
@@ -234,7 +302,13 @@ endif()
 
 if(SPATIALUI_BUILD_ENGINE)
 find_package(glm CONFIG REQUIRED)
-find_package(VulkanMemoryAllocator CONFIG REQUIRED)
+find_package(VulkanMemoryAllocator CONFIG QUIET)
+if(NOT TARGET GPUOpen::VulkanMemoryAllocator)
+    find_path(SPATIALUI_VMA_INCLUDE vk_mem_alloc.h PATH_SUFFIXES vma REQUIRED)
+    add_library(SpatialUIVmaHeaders INTERFACE)
+    add_library(GPUOpen::VulkanMemoryAllocator ALIAS SpatialUIVmaHeaders)
+    target_include_directories(SpatialUIVmaHeaders SYSTEM INTERFACE "${SPATIALUI_VMA_INCLUDE}")
+endif()
 find_package(harfbuzz CONFIG REQUIRED)
 
 set(SPATIALUI_SOURCES
@@ -310,31 +384,13 @@ target_link_libraries(SpatialUI PRIVATE SpatialUIEngine)
 set_target_properties(SpatialUI PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
-if(MINGW)
-    get_filename_component(SPATIALUI_MINGW_RUNTIME_DIRECTORY "${CMAKE_CXX_COMPILER}" DIRECTORY)
-    set(SPATIALUI_RUNTIME_DLLS libgcc_s_seh-1.dll libstdc++-6.dll libwinpthread-1.dll)
-    foreach(SPATIALUI_RUNTIME_DLL IN LISTS SPATIALUI_RUNTIME_DLLS)
-        add_custom_command(TARGET SpatialUI POST_BUILD
-            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                "${SPATIALUI_MINGW_RUNTIME_DIRECTORY}/${SPATIALUI_RUNTIME_DLL}"
-                "$<TARGET_FILE_DIR:SpatialUI>")
-    endforeach()
-endif()
-
 set(UI_TESTS UI1 UI2 UI3 UI4 UI5 TextTest)
 foreach(UI_TEST IN LISTS UI_TESTS)
     add_executable(${UI_TEST} test/${UI_TEST}.cpp)
     target_link_libraries(${UI_TEST} PRIVATE SpatialUIEngine)
     set_target_properties(${UI_TEST} PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-    if(MINGW)
-        foreach(SPATIALUI_RUNTIME_DLL IN LISTS SPATIALUI_RUNTIME_DLLS)
-            add_custom_command(TARGET ${UI_TEST} POST_BUILD
-                COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                    "${SPATIALUI_MINGW_RUNTIME_DIRECTORY}/${SPATIALUI_RUNTIME_DLL}"
-                    "$<TARGET_FILE_DIR:${UI_TEST}>")
-        endforeach()
-    endif()
+
 endforeach()
 
 set(SHADER_DIR "${CMAKE_SOURCE_DIR}/shaders")
@@ -362,15 +418,14 @@ endforeach()
 add_custom_target(shaders DEPENDS ${SHADER_OUTPUTS})
 add_dependencies(SpatialUIEngine shaders)
 
-set(ALL_EXECUTABLES SpatialUI ${UI_TESTS})
-foreach(EXE IN LISTS ALL_EXECUTABLES)
-    add_custom_command(TARGET ${EXE} POST_BUILD
-        COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:${EXE}>/shaders")
-    foreach(SPV IN LISTS SHADER_OUTPUTS)
-        add_custom_command(TARGET ${EXE} POST_BUILD
-            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                "${SPV}" "$<TARGET_FILE_DIR:${EXE}>/shaders/")
-    endforeach()
+# Legacy demos share one output folder. Stage shaders once before any of
+# those executables are linked; parallel per-executable copies race.
+add_custom_target(SpatialUIEngineAssets
+    COMMAND "${CMAKE_COMMAND}" -E copy_directory "${SHADER_OUT}" "$<TARGET_FILE_DIR:SpatialUI>/shaders"
+    VERBATIM)
+add_dependencies(SpatialUIEngineAssets shaders)
+foreach(EXE IN ITEMS SpatialUI ${UI_TESTS})
+    add_dependencies(${EXE} SpatialUIEngineAssets)
 endforeach()
 
 endif() # SPATIALUI_BUILD_ENGINE

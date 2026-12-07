@@ -27,6 +27,12 @@ inline Element glassOrb(Bounds b,float depth,uint32_t action=0){
  if(!action)set(e,field::role,float(Role::panel));
  return e;
 }
+inline Element viewport3D(Bounds bounds,viewport::Id id,uint32_t action=0){
+ auto e=action?button(bounds,0,action,Material::viewport3D):panel(bounds,Material::viewport3D);
+ set(e,field::viewport3D,float(id));set(e,field::blocks,1.f);
+ if(action){set(e,field::draggable,1.f);set(e,field::pressDepth,0.f);}
+ return e;
+}
 inline Element textField(Scene& scene,Bounds b,std::string_view value,uint32_t action){
  auto e=button(b,scene.text(value),action);
  set(e,field::role,float(Role::textField));set(e,field::align,float(Align::left));return e;

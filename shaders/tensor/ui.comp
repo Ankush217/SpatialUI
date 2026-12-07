@@ -2,7 +2,11 @@
 #define SCENE_QUAL coherent
 #include "../glass/frame.glsl"
 #include "tensor.glsl"
+#include "lighting.glsl"
+#include "tiles.glsl"
 #include "../glass/motion.glsl"
+#include "viewport_common.glsl"
+#include "viewport_ray.glsl"
 layout(local_size_x=32) in;
 struct Target {vec2 point;vec2 size;};
 float anchor(float position,float span,float kind,float pad){
@@ -47,6 +51,58 @@ vec3 dragPoint(Ray ray,vec3 center,vec3 normal,out bool valid){
  float t=valid?dot(center-ray.origin,normal)/denom:0.;
  valid=valid&&abs(t)<5000.;
  return ray.origin+ray.towardViewer*t;
+}
+shared vec4 tileBounds0[LIMIT],tileBounds1[LIMIT];
+vec4 tensorBounds(int i,int view,mat3 camera){
+ const vec4 empty=vec4(1e7,1e7,-1e7,-1e7);
+ if(lane(i,2,1)<=.005||!shownAt(i,view))return empty;
+ int at=solvedAt(i);
+ vec3 p=transpose(camera)*(fields(at)-vec3(design*.5,0.));
+ vec2 halves=vec2(glassRead(at+3),glassRead(at+4));
+ float shape=lane(i,1,3);
+ mat3 axes=transpose(camera)*tensorAxes(at);
+ vec2 radius;
+ if(shape>2.5){
+  vec3 r=ellipsoidRadii(at);
+  radius=(abs(axes[0].xy)*r.x+abs(axes[1].xy)*r.y+abs(axes[2].xy)*r.z)*(1.+1./min(r.x,r.y));
+ }else{
+  float margin=2.+(shape>1.5?.35*min(halves.x,halves.y):0.);
+  if(shape>.5&&shape<1.5)halves*=1.+1./max(.005,min(halves.x,halves.y));
+  radius=abs(axes[0].xy)*(halves.x+margin)+abs(axes[1].xy)*(halves.y+margin);
+ }
+ vec2 size=pc.viewport.xy,origin=vec2(0.);
+ bool split=view!=2&&s[411]!=0u;
+ if(split){
+  float divide=pc.viewport.x*glassRead(420);
+  if(view==0)size.x=divide;else{size.x-=divide;origin.x=divide;}
+ }
+ float scale=min(size.x/(split?design.x:450.),size.y/design.y)*lensZoom(view);
+ vec2 center=origin+size*.5+p.xy*scale;
+ vec2 low=center-radius*scale-vec2(2.),high=center+radius*scale+vec2(2.);
+ if(split){low.x=max(low.x,origin.x);high.x=min(high.x,origin.x+size.x);}
+ return vec4(low,high);
+}
+bool overlapsTile(vec4 bounds,vec2 low,vec2 high){
+ return all(lessThanEqual(bounds.xy,high))&&all(greaterThanEqual(bounds.zw,low));
+}
+// AABB build input follows the regular state words, six floats per tensor.
+void writeRayBox(int i,int count){
+ int box=65536+i*6;
+ if(i>=count||!rayObject(i)){
+  // Vulkan treats minX=NaN as an inactive AABB. The BLAS is rebuilt when
+  // the scene runs rays, so a box may safely appear/disappear between frames.
+  s[box]=0x7fc00000u;
+  return;
+ }
+ int a=solvedAt(i);
+ vec3 center=fields(a);
+ mat3 axes=tensorAxes(a);
+ float shape=lane(i,1,3);
+ vec3 r=shape>2.5?ellipsoidRadii(a):vec3(glassRead(a+3),glassRead(a+4),.5);
+ if(shape>1.5&&shape<=2.5)r.xy+=.35*min(r.x,r.y)+1.;
+ vec3 radius=abs(axes[0])*r.x+abs(axes[1])*r.y+abs(axes[2])*r.z+vec3(.5);
+ store3(box,center-radius);
+ store3(box+3,center+radius);
 }
 void main(){
  int i=int(gl_LocalInvocationIndex);float dt=glassDelta();
@@ -101,12 +157,41 @@ void main(){
   float resolvedRadius=lane(laneId,1,2)*sizeScale;
   glassWrite(p+5,lane(laneId,1,3)>2.5?max(resolvedRadius,.5):min(resolvedRadius,min(glassRead(p+3),glassRead(p+4))));
   s[p+31]=1;
+  int view=isPinned(laneId)?2:0;
+  tileBounds0[laneId]=tensorBounds(laneId,view,view==2?mat3(1):worldViewAxes(0));
+  if(s[411]!=0u&&view!=2)tileBounds1[laneId]=tensorBounds(laneId,1,worldViewAxes(1));
  }
  memoryBarrierBuffer();barrier();
+ int total=countTensors();
+ if(pc.outputColor.w>.5)for(int j=i;j<LIMIT;j+=32)writeRayBox(j,total);
+ vec2 tileSize=pc.viewport.xy/vec2(TILE_GRID);
+ for(int y=0;y<TILE_GRID.y;y++){
+  vec2 low=vec2(i,y)*tileSize,high=low+tileSize;
+  int offset=TILE_WORDS+(i+y*TILE_GRID.x)*4;
+  for(int word=0;word<4;word++){
+   uint mask=0u;
+   for(int bit=0;bit<32&&word*32+bit<total;bit++){
+    int n=word*32+bit;
+    if(overlapsTile(tileBounds0[n],low,high)||
+       (s[411]!=0u&&!isPinned(n)&&overlapsTile(tileBounds1[n],low,high)))mask|=1u<<bit;
+   }
+   s[offset+word]=mask;
+  }
+ }
  if(i!=0)return;
+ if(sceneRays()){
+  for(int word=0;word<4;++word){
+   uint mask=0u;
+   for(int bit=0;bit<32;bit++){
+    int tensor=word*32+bit;
+    if(tensor<countTensors()&&rayObject(tensor))mask|=1u<<bit;
+   }
+   s[RAY_OBJECTS+word]=mask;
+  }
+ }
  vec2 px=pc.pointer.xy;vec2 point=scenePoint(px);
  int lens=lensAt(px);Ray ray=rayAtPixel(px,lens),hud=rayAtPixel(px,2);
- uint hit=0;float depth=MISS;int front=-1;
+ uint hit=0,candidates=0;float depth=MISS,runnerDepth=MISS;int front=-1;
  int first=-1,next=-1;float firstDepth=MISS,nextDepth=MISS;
  bool same=distance(px,vec2(glassRead(37),glassRead(38)))<=9.&&int(s[39])==lens;
  int last=same?int(s[35])-1:-1;
@@ -119,11 +204,48 @@ void main(){
   if(!canClick&&!blocks)continue;
   Intersection touch=visibleSurface(n,px,lens,ray,hud);
   if(touch.depth==MISS||touch.distance>0.)continue;
-  if(precedes(touch.depth,n,depth,front)){depth=touch.depth;front=n;hit=canClick?uint(n+1):0u;}
+  candidates++;
+  if(precedes(touch.depth,n,depth,front)){
+   runnerDepth=max(runnerDepth,depth);depth=touch.depth;front=n;hit=canClick?uint(n+1):0u;
+  }else runnerDepth=max(runnerDepth,touch.depth);
   if(canClick&&precedes(touch.depth,n,firstDepth,first)){first=n;firstDepth=touch.depth;}
   if(canClick&&last>=0&&precedes(old.depth,last,touch.depth,n)&&precedes(touch.depth,n,nextDepth,next)){next=n;nextDepth=touch.depth;}
  }
- int theme=s[423]==0u?glassThemeHit(point):-1;if(theme>=0)hit=uint(LIMIT+1+theme);
+ if(s[VP_SLOTS]>0u){
+  uvec2 dirtyExtent=uvec2(0);
+  for(int slot=0;slot<int(s[VP_SLOTS]);++slot)s[VP_STATE+slot*4+3]=0;
+  for(int n=0;n<countTensors();++n){
+   if(int(lane(n,2,0))!=VP_MATERIAL||lane(n,2,1)<=.005)continue;
+   int slot=viewportSlot(n);
+   if(slot<0||slot>=int(s[VP_SLOTS]))continue;
+   int a=solvedAt(n),off=VP_STATE+slot*4,head=slot*64;
+   vec2 full=vec2(glassRead(a+3),glassRead(a+4))*2.;
+   float pixelScale=min(pc.viewport.x/450.,pc.viewport.y/design.y)*(isPinned(n)?1.:max(lensZoom(0),s[411]==0u?0.:lensZoom(1)));
+   float scale=min(pixelScale,float(g[head+1])/max(full.x,full.y));
+   uvec2 dims=uvec2(max(vec2(1),round(full*scale)));
+   bool changed=any(notEqual(dims,uvec2(s[off],s[off+1])))||s[off+2]!=g[head];
+   s[off]=dims.x;s[off+1]=dims.y;s[off+2]=g[head];s[off+3]=uint(changed);
+   if(changed)dirtyExtent=max(dirtyExtent,dims);
+  }
+  s[VP_DISPATCH]=(dirtyExtent.x+7u)/8u;
+  s[VP_DISPATCH+1]=(dirtyExtent.y+7u)/8u;s[VP_DISPATCH+2]=s[VP_SLOTS];
+  s[VP_PICK]=0;
+  if(hit!=0u&&hit<=uint(LIMIT)&&int(lane(int(hit)-1,2,0))==VP_MATERIAL){
+   int n=int(hit)-1,slot=viewportSlot(n),head=slot*64;
+   ivec2 dims=viewportSize(slot);
+   if(min(dims.x,dims.y)>0){
+    Intersection h=visibleSurface(n,px,lens,ray,hud);
+    VPRay r=viewportRay(head,viewportUV(n,h.uv),dims);
+    VPHit picked=viewportTrace(head,r,vpFloor(head,r),false);
+    if(picked.tri>=0){
+     s[VP_PICK]=hit;s[VP_PICK+1]=uint(slot+1);s[VP_PICK+2]=g[picked.tri+VP_PART];
+     store3(VP_PICK+3,r.o+r.d*picked.t);glassWrite(VP_PICK+6,picked.t);
+    }
+   }
+  }
+ }
+ int theme=s[423]==0u?glassThemeHit(point):-1;
+ if(theme>=0)s[VP_PICK]=0;if(theme>=0)hit=uint(LIMIT+1+theme);
  s[36]=0;
  if(pc.event.x==122&&first>=0&&theme<0){
   if(last<0){for(int n=0;n<countTensors();n++){
@@ -137,6 +259,12 @@ void main(){
  }
  if(pc.event.y!=0)s[35]=0;
  s[HOVER]=hit<=uint(LIMIT)?hit:0;
+ // Inspector readback from the same pointer pass, not a second hit test.
+ // 0 miss, 1 nearest, 2 pinned overlay, 3 equal-depth order, 4 blocker, 5 theme.
+ s[PICK_DIAGNOSTICS]=uint(front+1);s[PICK_DIAGNOSTICS+1]=candidates;s[PICK_DIAGNOSTICS+2]=uint(lens);
+ s[PICK_DIAGNOSTICS+3]=theme>=0?5u:front<0?0u:hit==0u?4u:
+       abs(depth-runnerDepth)<=.0001?3u:isPinned(front)?2u:1u;
+ glassWrite(PICK_DIAGNOSTICS+4,front<0?0.:depth-(isPinned(front)?4000.:0.));
  s[ACTION]=0;s[ACTIONID]=0;
  uint oldPress=s[PRESSED];uint dragSource=pc.event.y!=0?hit:oldPress;
  s[25]=0;s[26]=0;

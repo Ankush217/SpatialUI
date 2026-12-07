@@ -2,38 +2,6 @@
   "version": 6,
   "configurePresets": [
     {
-      "name": "clang-debug",
-      "displayName": "Clang Debug",
-      "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build/clang-debug",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_C_COMPILER": "C:/Program Files/LLVM/bin/clang.exe",
-        "CMAKE_CXX_COMPILER": "C:/Program Files/LLVM/bin/clang++.exe",
-        "CMAKE_TOOLCHAIN_FILE": "C:/vcpkg/scripts/buildsystems/vcpkg.cmake"
-      },
-      "environment": {
-        "VULKAN_SDK": "C:/VulkanSDK/1.4.357.0",
-        "PATH": "C:/VulkanSDK/1.4.357.0/Bin;$penv{PATH}"
-      }
-    },
-    {
-      "name": "mingw-debug",
-      "displayName": "MSYS2 UCRT64 Debug",
-      "generator": "MinGW Makefiles",
-      "binaryDir": "${sourceDir}/build/mingw-debug",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_CXX_COMPILER": "C:/msys64/ucrt64/bin/g++.exe",
-        "CMAKE_TOOLCHAIN_FILE": "C:/vcpkg/scripts/buildsystems/vcpkg.cmake",
-        "VCPKG_TARGET_TRIPLET": "x64-mingw-dynamic"
-      },
-      "environment": {
-        "VULKAN_SDK": "C:/VulkanSDK/1.4.357.0",
-        "PATH": "C:/msys64/ucrt64/bin;C:/VulkanSDK/1.4.357.0/Bin;$penv{PATH}"
-      }
-    },
-    {
       "name": "linux-glass",
       "displayName": "Linux Glass toolkit and apps",
       "generator": "Ninja",
@@ -64,17 +32,39 @@
         "SPATIALUI_BUILD_ENGINE": "OFF",
         "SPATIALUI_REGISTER_GPU_TESTS": "ON"
       }
+    },
+    {
+      "name": "debian",
+      "displayName": "Debian 13 (Trixie), all demos and tests",
+      "inherits": "linux-tensor",
+      "binaryDir": "${sourceDir}/build/debian",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "cacheVariables": {
+        "SPATIALUI_BUILD_ENGINE": "ON",
+        "SPATIALUI_BUILD_ILLUSTRATED_FILM": "ON"
+      }
+    },
+    {
+      "name": "windows-ucrt64",
+      "displayName": "Windows x64 (MSYS2 UCRT64)",
+      "inherits": "linux-tensor",
+      "binaryDir": "${sourceDir}/build/windows-ucrt64",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "cacheVariables": {
+        "SPATIALUI_BUILD_ENGINE": "ON",
+        "SPATIALUI_BUILD_ILLUSTRATED_FILM": "ON"
+      }
     }
   ],
   "buildPresets": [
-    {
-      "name": "clang-debug",
-      "configurePreset": "clang-debug"
-    },
-    {
-      "name": "mingw-debug",
-      "configurePreset": "mingw-debug"
-    },
     {
       "name": "linux-glass",
       "configurePreset": "linux-glass"
@@ -82,6 +72,51 @@
     {
       "name": "linux-tensor",
       "configurePreset": "linux-tensor"
+    },
+    {
+      "name": "debian",
+      "configurePreset": "debian"
+    },
+    {
+      "name": "windows-ucrt64",
+      "configurePreset": "windows-ucrt64"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "debian",
+      "configurePreset": "debian",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "windows-ucrt64",
+      "configurePreset": "windows-ucrt64",
+      "filter": {
+        "include": {
+          "label": "portable"
+        }
+      },
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "windows-ucrt64-gpu",
+      "configurePreset": "windows-ucrt64",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
     }
   ]
 }

@@ -2,6 +2,7 @@
 #include "SpatialUI/Glass/Runtime.hpp"
 #include "SpatialUI/Tensor/ColorField.hpp"
 #include "SpatialUI/Tensor/Vector.hpp"
+#include "SpatialUI/Tensor/Viewport3D.hpp"
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -15,12 +16,13 @@ namespace spatialui::tensor {
 using Id=uint32_t;            // 1-based tensor ID; zero is never an element.
 using Text=uint32_t;          // Strongly scoped to this scene; zero means no text.
 enum class Row : uint32_t { transform, geometry, material, input, motion, layout, content, semantics, reserved=semantics };
-enum class Material : uint32_t { glass, neutral, accent, ink, opaque, outline, highContrast, solidColor, clearGlass, acrylic, paper, metal, wood, liquid, neon, hologram };
+enum class Material : uint32_t { glass, neutral, accent, ink, opaque, outline, highContrast, solidColor, clearGlass, acrylic, paper, metal, wood, liquid, neon, hologram, viewport3D };
 enum class Shape : uint32_t { rounded, ellipse, vectorPath, ellipsoid };
 enum class Anchor : uint32_t { none, start, center, end };
 enum class Align : uint32_t { left, center, right };
 
 // This one row-major float32[8,8] tensor is the complete authoring record.
+// Pixels, mesh/texture resources, and resolved state are stored separately.
 // Float cells that hold resource/action IDs must be exact small integers.
 class Element {
  std::array<float,64> data_{};
@@ -33,10 +35,10 @@ public:
 };
 struct Field {Row row;std::size_t column;};
 namespace field {
-inline constexpr Field x{Row::transform,0},y{Row::transform,1},z{Row::transform,2},yaw{Row::transform,3},pitch{Row::transform,4},roll{Row::transform,5},vectorPath{Row::transform,6},morph{Row::transform,7};
+inline constexpr Field x{Row::transform,0},y{Row::transform,1},z{Row::transform,2},yaw{Row::transform,3},pitch{Row::transform,4},roll{Row::transform,5},vectorPath{Row::transform,6},morph{Row::transform,7},viewport3D{Row::transform,6}; // same lane, used only by the viewport material
 inline constexpr Field width{Row::geometry,0},height{Row::geometry,1},radius{Row::geometry,2},shape{Row::geometry,3},clipLeft{Row::geometry,4},clipTop{Row::geometry,5},clipRight{Row::geometry,6},clipBottom{Row::geometry,7};
 inline constexpr Field material{Row::material,0},opacity{Row::material,1},red{Row::material,2},green{Row::material,3},blue{Row::material,4},tint{Row::material,5},colorField{Row::material,6},fieldMix{Row::material,7};
-inline constexpr Field action{Row::input,0},enabled{Row::input,1},blocks{Row::input,2},shortcut{Row::input,3},draggable{Row::input,4},retainFocus{Row::input,5},dragPlane{Row::input,6};
+inline constexpr Field action{Row::input,0},enabled{Row::input,1},blocks{Row::input,2},shortcut{Row::input,3},draggable{Row::input,4},retainFocus{Row::input,5},dragPlane{Row::input,6},lighting{Row::input,7};
 inline constexpr Field offsetX{Row::motion,0},offsetY{Row::motion,1},offsetZ{Row::motion,2},scale{Row::motion,3},response{Row::motion,4},pressDepth{Row::motion,5},fitX{Row::motion,6},fitY{Row::motion,7};
 inline constexpr Field anchorX{Row::layout,0},anchorY{Row::layout,1},padX{Row::layout,2},padY{Row::layout,3},layerDepth{Row::layout,4},layerResponse{Row::layout,5},parent{Row::layout,6},layoutKind{Row::layout,7};
 inline constexpr Field caption{Row::content,0},fontSize{Row::content,1},align{Row::content,2},slot{Row::content,3},columns{Row::content,4},gapX{Row::content,5},gapY{Row::content,6},inset{Row::content,7};
@@ -67,9 +69,38 @@ struct Slice {float minimum=-1600,maximum=1600;};
 struct Views {Camera primary{};std::optional<Camera> secondary;float divider=.5f;Slice first{},second{};};
 struct Shelf {uint32_t group;float lift=100,backgroundOpacity=.52f,response=14.f;};
 struct FieldEdit {Id id;Field field;float value;};
-struct Options {uint32_t theme=0; bool reducedMotion=false; Camera camera{}; bool showThemeSelector=true;};
+enum class RayTracing {off, sceneControlled, always};
+// Flags are orthogonal. With no lights and RT off, rendering is unchanged.
+enum SurfaceLighting : uint32_t {rayGeometry=1, unlit=2, rayMirror=4};
+using LightId=uint32_t;
+struct Light {
+ float x=430,y=210,z=220; // World-space tensor layout units. +Z faces the default camera.
+ color::RGB color{1,1,1}; // Linear light color.
+ float strength=1,range=500;
+ bool shadows=true;
+};
+struct Options {
+ uint32_t theme=0;
+ bool reducedMotion=false;
+ Camera camera{};
+ bool showThemeSelector=true;
+ RayTracing rayTracing=RayTracing::off;
+ bool sceneRayTracing=false;
+};
 struct Action {Id tensor;uint32_t code;};
 struct Sample {float x,y,z,width,height,yaw,pitch,roll;};
+enum class PickReason : uint32_t { miss, nearest, pinnedOverlay, equalDepthOrder, blockingSurface, themeSelector };
+struct PickDiagnostics {
+ Id winner{},frontSurface{};
+ uint32_t candidates{},view{}; // view is the pointer's scene pane (0 or 1)
+ PickReason reason{};
+ float rayDepth{}; // front surface's viewer-relative depth, without HUD priority
+};
+struct WindowDiagnostics {
+ uint64_t frame{};
+ std::size_t elements{},captions{},colorFields{},vectorPaths{},viewports{};
+ glass::Diagnostics runtime;
+};
 class Scene {
  friend class Window;
  friend class DocumentView;
@@ -77,17 +108,23 @@ class Scene {
  std::vector<std::string> text_;
  std::vector<color::Field> colors_;
  std::vector<vector::Pair> paths_;
+ struct Viewport {viewport::Model model;viewport::Settings settings;uint32_t revision=1;};
+ std::vector<Viewport> viewports_;
+ std::vector<Light> lights_;
  Options options_;
  void validate(const Element&)const;
  static void validateGraph(std::span<const Element>);
 public:
  static constexpr std::size_t maxElements=128,maxText=128,maxTextBytes=384;
+ static constexpr std::size_t maxLights=4;
  explicit Scene(Options opts={}):options_(opts){}
  Id add(const Element&);
+ LightId addLight(Light);
  Text text(std::string_view caption);
  color::FieldId colorField(const color::Field&);
  vector::PathId vectorPath(const vector::Path&);
  vector::PathId vectorMorph(const vector::Path& from,const vector::Path& to);
+ viewport::Id viewport3D(viewport::Model,viewport::Settings={});
  [[nodiscard]] std::vector<Id> query(const Query&)const;
 };
 class TextEngine;
@@ -102,6 +139,8 @@ class Window {
  friend class DocumentView;
  Scene scene_;
  glass::Runtime runtime_;
+ struct ViewportUploads;
+ std::unique_ptr<ViewportUploads> vpUploads_;
  std::unique_ptr<TextEngine> text_;
  std::unique_ptr<Ime> ime_;
  bool consumed_=true;
@@ -121,6 +160,8 @@ class Window {
  void nativeText();
  void refreshDraft();
  void sendAll(std::span<const Element>);
+ void uploadLighting();
+ void uploadViewports(viewport::Id replace=0,const Scene::Viewport* replacement=nullptr);
  Id checkId(Id)const;
 public:
  Window(glass::Config,Scene);
@@ -139,6 +180,22 @@ public:
  [[nodiscard]] PointerState pointer();
  void setCaption(Text,std::string_view);
  void setColorField(color::FieldId,const color::Field&);
+ LightId addLight(Light);
+ void setLight(LightId,Light);
+ [[nodiscard]] const Light& light(LightId)const;
+ void setRayTracing(RayTracing);
+ void setSceneRayTracing(bool);
+ [[nodiscard]] bool rayTracingActive()const noexcept;
+ [[nodiscard]] bool hardwareRayTracingAvailable()const {return runtime_.uiHardwareRayTracingAvailable();}
+ [[nodiscard]] bool hardwareRayTracingActive()const {return runtime_.uiHardwareRayTracingActive();}
+ void setHardwareRayTracing(bool on){runtime_.setUiHardwareRayTracing(on);}
+ void setViewport(viewport::Id,const viewport::Settings&);
+ void replaceViewportModel(viewport::Id,viewport::Model,const viewport::Settings&);
+ void setViewportPose(viewport::Id,std::vector<viewport::Triangle>);
+ [[nodiscard]] const viewport::Settings& viewportSettings(viewport::Id)const;
+ [[nodiscard]] const viewport::Model& viewportModel(viewport::Id)const;
+ [[nodiscard]] viewport::Extent viewportExtent(viewport::Id);
+ [[nodiscard]] std::optional<viewport::Hit> viewportHit();
  [[nodiscard]] std::string_view caption(Text)const;
  void beginEdit(Id);
  void insertText(std::string_view);
@@ -174,6 +231,9 @@ public:
  void resize(int,int);
  [[nodiscard]] std::optional<Action> takeAction();
  [[nodiscard]] Id hovered();
+ [[nodiscard]] PickDiagnostics pickDiagnostics();
+ [[nodiscard]] WindowDiagnostics diagnostics()const;
+ [[nodiscard]] bool viewportRayTracingActive()const {return runtime_.viewportRayTracingActive();}
  [[nodiscard]] Sample solved(Id);
  [[nodiscard]] int validationErrors()const;
 };

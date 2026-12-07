@@ -1,33 +1,44 @@
-# SpatialUI 0.6 | Tensor Timeline
+# Tensor Timeline: the Section A gate
 
-A working vertical slice of roadmap features **1–8**. Every visible control in the timeline app is authored as a tensor, including the clips, track bands, editable name, buttons and scrub control. The app includes no custom shaders.
+The Timeline demonstrates meaningful depth without an app-specific shader.
+Tracks, clips, playheads, labels and the toolbar are ordinary tensors. The app
+links `SpatialUI::Tensor` through `spatialui_use_tensor()` and uses the SDK's
+unmodified renderer and picking pipeline.
 
-## Run the demo
+## Try it
 
-From the extracted Linux x86-64 package:
+After building with the [platform instructions](platform-builds.md), run
+`build/linux-tensor/bin/timeline/SpatialTimeline` (adjust the build directory
+and add `.exe` on Windows).
+
+1. The flat timeline shows **Video**, **Narration**, and **Music**. Click a
+   clip to select it, or Tab to focus it. Drag sideways, or press Left/Right
+   with a clip focused to nudge it by a quarter second.
+2. Press **1** to see all three tracks at different Z depths. Press **1**
+   again to restack them. Press **8** to pull only the focused or selected
+   clip's track forward while the other two stay visible behind it.
+3. Press **2** to rename the clip. Text supports shaped single-line UTF-8,
+   selection, and clipboard editing. Enter commits; Escape cancels.
+4. Click **Collapse track** while editing. Both the in-progress text and
+   keyboard focus stay on the original clip. You can also commit first
+   and press **8** to collapse from the keyboard.
+
+**3–7** toggle the existing shelf, cutaway, detail zoom, dual view, and compact
+arrangement. **T** changes theme; **M** toggles reduced motion; **Ctrl+Q**
+closes the app. No video or audio decoding, project saving, or export is
+provided. The track colors show example audio levels.
+
+## Verification
 
 ```sh
-./linux-x86_64/timeline/SpatialTimeline
+ctest --test-dir build/linux-tensor -R 'tensor_timeline_workflow_gpu|tensor_workflow_gpu' --output-on-failure
+./build/linux-tensor/bin/timeline/SpatialTimeline --self-test --capture timeline-proof.ppm
 ```
 
-1. Click a clip to select it. Press **1** or click **Separate tracks** to move each track to its own Z depth. The camera tilts without changing the horizontal time axis.
-2. Drag the clip sideways; the same tensor's X coordinate changes. Drag the scrub control to move the playhead across all three track tensors.
-3. Press **2** or click **Rename clip**. Type to append to the caption, use Backspace to edit, and press Enter to commit or Escape to cancel. Click **Restack tracks** while editing to see the draft survive the collapse. That toolbar command retains keyboard focus.
-4. **T** cycles themes; **M** toggles reduced motion; **Ctrl+Q** closes. Click the project name to edit it. Launch with `--exploded` for a direct demo of the alternate view.
-
-It edits example data in memory; it does not import/export videos or save projects. Text entry is deliberately limited to printable ASCII with a 39-character caption cap.
-
-## Build and integrate
-
-Install a C++20 compiler, CMake, Ninja, glslc, GLFW, FreeType, Vulkan headers/loader and a suitable driver. Keep each packaged executable next to its font and shader directory. From source:
-
-```sh
-cd source
-cmake --preset linux-tensor
-cmake --build --preset linux-tensor
-ctest --test-dir build/linux-tensor --output-on-failure
-```
-
-Use `spatialui_use_tensor(my_target)` in a downstream CMake app. See [the tensor scene contract](tensor-scene.md), [the prior Glass APIs](glass-toolkit.md), and [the complete roadmap](roadmap.md). The original calculator, Focus Timer and Tensor Lab remain included. The shared edit/query publication is CPU-side; all resolved geometry, picking, layer motion and rendering use Vulkan. Tests use a display or Xvfb. Cloud validation used Mesa Lavapipe, not an RTX/Arch machine.
-
-Inter is redistributed under the SIL Open Font License; see `Inter-LICENSE.txt`.
+The first test drives the actual application through GPU pointer input and
+toolbar keyboard actions. It checks all three depths, pointer drag, keyboard
+nudging, single-track expansion, renaming, collapse with a live draft, focus
+preservation, and picking the same ID at the new position. The second test
+independently checks exact queries, rejected atomic batches, depth mapping and
+draft identity through the public API. The optional capture shows the edited
+collapsed view.

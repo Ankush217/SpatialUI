@@ -5,10 +5,10 @@ represented by a 64-value tensor. Vulkan renders those tensors and evaluates
 what the pointer hits. Panels can overlap in a 3D workspace, move between depth
 layers, or stay pinned to the screen like ordinary controls.
 
-**Version 0.9.2 · Linux developer preview.** Start with Scroll Lab, or build the
+**Version 0.9.2 · Developer preview.** Start with Scroll Lab, or build the
 small [click-counter app](examples/first-app/main.cpp) below. The tested SDK is
-the Tensor/Glass path. The historical renderer and Windows presets are included
-as source, but are not part of the verified Linux preview. SpatialUI is not a
+the Tensor/Glass path. Build profiles cover Arch Linux, Debian 13, and Windows
+x64 with MSYS2 UCRT64. The original renderer remains available. SpatialUI is not a
 Qt or GTK replacement yet. “Tensor” describes the element data model; it does
 not require CUDA or use NVIDIA Tensor Cores.
 
@@ -31,7 +31,7 @@ The tests also need a graphical session. X11 is the verified window backend.
 ```bash
 sudo pacman -Syu --needed base-devel cmake ninja pkgconf git glfw \
   vulkan-headers vulkan-icd-loader shaderc freetype2 pango fontconfig \
-  glib2 gtk3 at-spi2-core vulkan-tools
+  glib2 gtk3 at-spi2-core glm gdk-pixbuf2 vulkan-tools
 ```
 
 The `-Syu` performs a normal full Arch update. Arch's [GLFW package](https://archlinux.org/packages/extra/x86_64/glfw/)
@@ -44,13 +44,11 @@ build SpatialUI.
 Optional: `vulkan-validation-layers` enables validation on examples that accept
 `--validate`. To use the GitHub CLI on Arch, install `github-cli` with pacman.
 
-### Other Linux distributions
+### Debian 13 and Windows x64
 
-Install the development packages for the same libraries, then check the actual
-versions rather than assuming that the distribution's default is recent enough.
-GLFW 3.3 and CMake versions below 3.24 are not sufficient. Prefer your
-distribution's packages or a current SDK/toolchain; don't mix system libraries
-with random copies of shared objects.
+See [platform build instructions](docs/platform-builds.md) for exact
+prerequisites, build commands, and verification. The Windows profile uses
+MSYS2 UCRT64 (not the MSYS shell or a vcpkg/MSVC build).
 
 ### Verify before building
 
@@ -58,7 +56,7 @@ with random copies of shared objects.
 cmake --version
 ninja --version
 glslc --version
-pkg-config --modversion glfw3 freetype2 pangoft2 gio-2.0 atspi-2 gtk+-3.0
+pkg-config --modversion glfw3 freetype2 pangoft2 fontconfig gdk-pixbuf-2.0 gio-2.0 atspi-2 gtk+-3.0
 vulkaninfo --summary
 ```
 
@@ -87,12 +85,14 @@ assets beside the program. You do not need to install SpatialUI globally.
 | Palette Lab | `palette/SpatialPaletteLab` | Drag a swatch; **1** switches volume/slice, **2/3** change lightness, **4** pins. |
 | Back Shelf | `shelf/SpatialShelfLab` | **1/2** browse depth, **3** compares two versions, **4** restacks. |
 | Document | `document/SpatialDocument` | Click to edit, Enter for a new line; Ctrl+B/I/U and Ctrl+Z. |
-| Timeline | `timeline/SpatialTimeline` | Inspect the depth stacks and clip color fields. Audio levels are illustrative. |
+| Timeline | `timeline/SpatialTimeline` | Move and rename a clip, then expand and collapse its track without losing focus. [Workflow](docs/timeline-0.6.md). |
 | Calculator | `calculator/SpatialCalculator` | Try the calculator with a flowing Liquid body, Clear Glass keys, and a Paper equals key. |
-| Studio | `studio/SpatialStudio` | Inspect widgets and interactions in the toolkit demo. |
+| Studio | `studio/SpatialStudio` | Press **6** for authored vs. resolved tensors, pick reasons, and frame diagnostics. [Inspector](docs/studio.md#inspector). |
 | Material Lab | `materials/SpatialMaterialLab` | Compare acrylic, paper, metal, wood, liquid, neon, hologram, and Clear Glass. |
+| Lighting Lab | `lighting/SpatialLightingLab` | Move a point light, compare UI shadows and reflections, and try opt-in `--hardware-rt`. |
+| ORBIT Model Workbench | `viewport/SpatialViewport3D` | Orbit, relight, and play rigged glTF or FBX assets inside a tensor. |
 | Motion Lab | `motion/SpatialMotionLab` | Move vector art and turn a liquid button into a ready-gated screen transition. |
-| PRISM | `prism/SpatialPrism` | Activate the volumetric lens and retarget its orbiting glass satellites. |
+| PRISM | `prism/SpatialPrism` | Activate the volumetric lens and retarget its orbiting glass satellites. Try `--hardware-rt` for UI ray-query effects. |
 | POSTMARK | `film/SpatialVectorFilm` | Watch a 45-second vector short with timed speech bubbles. |
 | The Quiet Pond | `illustration/SpatialPondFilm` | Try the [optional SVG animation player](docs/illustrated-film.md). |
 
@@ -108,8 +108,9 @@ To focus on scrolling: `ctest --test-dir build/linux-tensor -R tensor_scroll_gpu
 These tests open windows, exercise the renderer, and include input and picking
 checks. They are not display-free unit tests. On a machine with no desktop, an
 Xvfb display plus a working Mesa Lavapipe installation can run them. The
-preview was checked on X11 with Lavapipe; native Wayland, physical-GPU
-performance, and cross-driver behavior are not release guarantees.
+current suite also passed on Arch Linux/X11 with an RTX 4060 Laptop GPU.
+The Tensor runtime was smoke-tested with HDR10 on Wayland; this is not
+a guarantee for other drivers, compositors, or physical displays.
 
 ## 5. Build your first app
 
@@ -197,3 +198,6 @@ are listed in [Third-party notices](THIRD-PARTY-NOTICES.md).
 - [PRISM: volumetric glass and multi-stage transitions](docs/prism.md)
 - [Vector films: build and export a short](docs/vector-film.md)
 - [Illustrated films: original SVG art, rigging, and export](docs/illustrated-film.md)
+- [Viewport3D: import, animate, and pick 3D models inside tensor panels](docs/viewport3d.md)
+- [Tensor lighting, optional hardware ray tracing, and 4K benchmarks](docs/tensor-lighting.md)
+- [HDR10 output and SDR fallback](docs/hdr-output.md)

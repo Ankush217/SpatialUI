@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <utility>
@@ -17,8 +18,8 @@ static Id caption(Scene& ui,R::Bounds b,std::string_view t,float font,bool pin=f
 }
 int main(int argc,char** argv){
  try{
-  bool a11y=false,validate=false,flat=false,motion=false,trace=false,replayOnly=false;
-  int frames=0;std::filesystem::path capture,record,replay;
+  bool a11y=false,validate=false,flat=false,motion=false,trace=false,replayOnly=false,showInspector=false;
+  int frames=0;std::filesystem::path capture,record,replay,inspectReport;
   for(int i=1;i<argc;i++){
    std::string a=argv[i];
    if(a=="--accessibility")a11y=true;
@@ -26,11 +27,13 @@ int main(int argc,char** argv){
    else if(a=="--flat")flat=true;
    else if(a=="--reduce-motion")motion=true;
    else if(a=="--trace-actions")trace=true;
+   else if(a=="--inspect")showInspector=true;
+   else if(a=="--inspect-report"&&i+1<argc){showInspector=true;inspectReport=argv[++i];}
    else if(a=="--record"&&i+1<argc)record=argv[++i];
    else if(a=="--replay"&&i+1<argc){replay=argv[++i];replayOnly=true;}
    else if(a=="--frames"&&i+1<argc){frames=std::stoi(argv[++i]);if(frames<1)throw std::runtime_error("Positive frame limit required");}
    else if(a=="--capture"&&i+1<argc)capture=argv[++i];
-   else if(a=="--help"){std::cout<<"SpatialStudio [--accessibility] [--flat] [--reduce-motion] [--record file | --replay file]\n1 Fan/restore, 2 Material, 3 Flat, 4 Motion, 5 Menu, 6 Inspect, 7 Edit.\n";return 0;}
+   else if(a=="--help"){std::cout<<"SpatialStudio [--accessibility] [--flat] [--reduce-motion] [--record file | --replay file]\n1 Fan/restore, 2 Material, 3 Flat, 4 Motion, 5 Menu, 6 Inspect, 7 Edit, 8 Next inspector row. --inspect starts with the inspector open; --inspect-report FILE dumps a snapshot on exit.\n";return 0;}
    else throw std::invalid_argument("Unknown or incomplete option: "+a);
   }
   if(!record.empty()&&!replay.empty())throw std::invalid_argument("Cannot record and replay simultaneously");
@@ -39,8 +42,16 @@ int main(int argc,char** argv){
   scene.add(R::panel({430,362,744,583,-114}));
   caption(scene,{266,118,282,46,10},"SpatialUI Studio",31,true);
   caption(scene,{270,156,289,36,10},"TENSOR TOOLS / RELEASE 0.8",12,true);
-  const Text inspector=scene.text("Inspector: select a tensor");
-  auto inspectLabel=R::label({568,535,414,27,20},inspector,15,Align::left);set(inspectLabel,field::pinned,1);scene.add(inspectLabel);
+  constexpr unsigned panelRows=6;
+  std::array<Id,panelRows+1> inspectIds{};std::array<Text,panelRows> inspectText{};
+  auto inspectPanel=R::panel({560,506,435,116,108},Material::opaque);
+  set(inspectPanel,field::pinned,1);set(inspectPanel,field::opacity,0);
+  inspectIds[0]=scene.add(inspectPanel);
+  for(unsigned i=0;i<panelRows;++i){
+   inspectText[i]=scene.text("");
+   auto line=R::label({557,462.f+17.f*i,411,16,110},inspectText[i],i?11:13,Align::left);
+   set(line,field::pinned,1);set(line,field::opacity,0);inspectIds[i+1]=scene.add(line);
+  }
   const std::array<C::Item,3> folders{{{"Layer tree",111,0},{"Color layer",112,1},{"Text layer",113,1}}};
   auto tree=C::list(scene,{208,314,202,162,14},folders,Role::tree,12,true);
   const std::array<C::Item,2> listItems{{{"Aurora palette",121,0},{"High contrast",122,0}}};
@@ -63,11 +74,11 @@ int main(int argc,char** argv){
   // Children stay in the same pinned space as their parent.
   auto bar=recipe::panel({430,603,695,75,105},Material::opaque);set(bar,field::pinned,1);Id topbar=scene.add(bar);
   // Use ordinary tensors for all commands.
-  const std::array<const char*,7> commands{"1 Fan","2 Style","3 Flat","4 Motion","5 Menu","6 Inspect","7 Edit"};
-  for(int i=0;i<7;i++){
+  const std::array<const char*,8> commands{"1 Fan","2 Style","3 Flat","4 Motion","5 Menu","6 Inspect","7 Edit","8 Row"};
+  for(unsigned i=0;i<commands.size();i++){
    auto b=R::button({0,0,86,41,106},scene.text(commands[i]),1+i);
    set(b,field::pinned,1);set(b,field::shortcut,float(110+i));set(b,field::retainFocus,1);
-   set(b,field::fontSize,14);layout::slot(b,topbar,Layout::row,unsigned(i),7,1,9,0,8,1,.68f);
+   set(b,field::fontSize,14);layout::slot(b,topbar,Layout::row,i,unsigned(commands.size()),1,7,0,8,1,.68f);
    scene.add(b);
   }
   Window w({G::Runtime::executableDirectory(argv[0]),"SpatialUI | Studio","tensor",{},validate,false},std::move(scene));
@@ -82,7 +93,16 @@ int main(int argc,char** argv){
   const std::array<FieldEdit,3> base{{{cards[0],field::x,525},{cards[1],field::x,545},{cards[2],field::x,565}}};
   const std::array<FieldEdit,3> fan{{{cards[0],field::x,493},{cards[1],field::x,566},{cards[2],field::x,637}}};
   w.defineArrangement("stack",base);w.defineArrangement("fan",fan);
-  bool fann=false,showMenu=false,treeExpanded=true,announced=false,inspecting=false;int style=0;
+  bool fann=false,showMenu=false,treeExpanded=true,announced=false,inspecting=showInspector;int style=0;unsigned inspectRow=0;
+  auto showInspection=[&](bool visible){
+   std::array<Edit,panelRows+1> edits{};
+   for(unsigned i=0;i<edits.size();++i){
+    auto id=inspectIds[i];auto e=w.authored(id);
+    set(e,field::opacity,visible?1.f:0.f);edits[i]={id,e};
+   }
+   w.apply(edits);
+  };
+  if(inspecting)showInspection(true);
   uint32_t lastAction=0;
   for(int n=0;!w.closed()&&(!frames||n<frames);){
    if(bridge){
@@ -102,7 +122,8 @@ int main(int argc,char** argv){
     }else if(a==3){flat=!flat;w.setFlat(flat);}
     else if(a==4){motion=!motion;w.setReducedMotion(motion);}
     else if(a==5||a==142){showMenu=!showMenu;C::show(w,menu,showMenu);}
-    else if(a==6){inspecting=!inspecting;if(!inspecting)w.setCaption(inspector,"Inspector: select a tensor");}
+    else if(a==6){inspecting=!inspecting;showInspection(inspecting);}
+    else if(a==8){inspectRow=(inspectRow+1)%inspectionRows.size();}
     else if(a==7||a==70){w.beginEdit(text);}
     else if(a==111){treeExpanded=!treeExpanded;C::showRow(w,tree.ids[2],treeExpanded);C::showRow(w,tree.ids[3],treeExpanded);}
     else if(a==112||a==113){w.select(cards[a==112?0:2]);}
@@ -111,10 +132,27 @@ int main(int argc,char** argv){
     else if(a>=201&&a<=203)w.select(event->tensor);
    }
    if(inspecting&&w.selected()){
-    auto info=inspect(w,w.selected());char msg[112];
-    std::snprintf(msg,sizeof(msg),"ID %u | x %.1f > %.1f | hit %u",info.tensor,get(info.authored,field::x),info.resolved.x,info.visibleHit);
-    if(w.caption(inspector)!=msg)w.setCaption(inspector,msg);
+    const auto info=inspect(w,w.selected());
+    const auto& q=info.resolved;const auto& p=info.pick;const auto& r=info.resources;
+    auto line=[&](unsigned i,const char* format,auto... args){
+     char msg[256];std::snprintf(msg,sizeof(msg),format,args...);
+     if(w.caption(inspectText[i])!=msg)w.setCaption(inspectText[i],msg);
+    };
+    line(0,"TENSOR %u   |   SELECTION %u   |   FOCUS %u",info.tensor,info.selected,info.focused);
+    line(1,"Resolved  %.1f, %.1f, %.1f  /  %.1f x %.1f  /  material %u",q.x,q.y,q.z,q.width,q.height,unsigned(get(info.authored,field::material)));
+    const auto authored=[&](unsigned i){return double(info.authored.at(Row(inspectRow),i));};
+    const auto row=inspectionRows[inspectRow];
+    line(2,"%.*s  %.6g %.6g %.6g %.6g %.6g %.6g %.6g %.6g",int(row.size()),row.data(),
+         authored(0),authored(1),authored(2),authored(3),authored(4),authored(5),authored(6),authored(7));
+    line(3,"%s   |   hit %u, front %u, %u surfaces",info.pointerExplanation.c_str(),p.winner,p.frontSurface,p.candidates);
+    line(4,"CPU frame %.2f ms   |   interval %.2f ms   |   %u x %u",r.runtime.cpuFrameMs,r.runtime.intervalMs,r.runtime.width,r.runtime.height);
+    const auto bytes=r.runtime.sceneBytes+r.runtime.fontBytes+r.runtime.viewportBytes+r.runtime.captureBytes;
+    line(5,"%zu/%zu tensors  |  %zu captions  |  %.2f MiB Vulkan buffers",r.elements,Scene::maxElements,r.captions,double(bytes)/1048576.);
    }
+  }
+  if(!inspectReport.empty()){
+   std::ofstream out(inspectReport);out<<inspectionReport(inspect(w,w.selected()));
+   if(!out)throw std::runtime_error("Cannot write inspector report");
   }
   w.recordTo(nullptr);if(!record.empty())tape.save(record);
   if(trace)std::cout<<"Studio action="<<lastAction<<" flat="<<flat<<" motion="<<motion<<" fan="<<fann<<" caption="<<w.caption(Text(get(entry,field::caption)))<<'\n';

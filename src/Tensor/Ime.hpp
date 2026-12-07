@@ -1,4 +1,6 @@
 #pragma once
+#include <utility>
+#include <vector>
 #include "SpatialUI/Glass/Runtime.hpp"
 namespace spatialui::tensor {
 class Ime {

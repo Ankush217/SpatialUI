@@ -1,0 +1,240 @@
+#version 460
+#extension GL_EXT_control_flow_attributes : require
+#ifdef SPATIALUI_VIEWPORT_RT
+#extension GL_EXT_ray_query : require
+#endif
+#define SCENE_QUAL readonly
+#include "../glass/frame.glsl"
+#include "tensor.glsl"
+#include "viewport_common.glsl"
+#include "viewport_ray.glsl"
+#ifdef SPATIALUI_VIEWPORT_RT
+#include "viewport_query.glsl"
+#else
+bool viewportOccluded(int head,VPRay ray,float end){return viewportTrace(head,ray,end,true).tri>=0;}
+#endif
+layout(std430,set=0,binding=3) writeonly buffer ViewportPixels { uint vpPixel[]; };
+layout(local_size_x=8,local_size_y=8) in;
+
+float lightVisibility(int head,vec3 p,vec3 n,vec3 center,vec3 direction,float radius){
+ float epsilon=max(.00015,length(p)*.000013);
+ vec3 start=p+n*epsilon;
+ vec3 side=normalize(cross(direction,abs(direction.y)>.91?vec3(1,0,0):vec3(0,1,0)));
+ vec3 crosswise=cross(direction,side);
+ int samples=radius>.0001?5:1;
+ const vec2 disk[5]=vec2[](vec2(.0),vec2(.71,.31),vec2(-.31,.71),vec2(-.71,-.31),vec2(.31,-.71));
+ float clear=0.;
+ [[dont_unroll]] for(int j=0;j<samples;++j){
+  vec3 v=center+radius*(side*disk[j].x+crosswise*disk[j].y)-start;
+  float end=length(v)-epsilon;
+  VPRay ray=VPRay(start,v/max(length(v),.00001));
+  if(end>.00005&&dot(ray.d,n)>0.&&vpFloor(head,ray)>=end&&!viewportOccluded(head,ray,end))clear+=1.;
+ }
+ return clear/float(samples);
+}
+struct MaterialSample {
+ vec3 base,normal,emission,specular,sheen,coatNormal,attenuation,anisoDirection,diffuseTransColor;
+ float metallic,rough,ao,indexOfRefraction,coat,coatRough,sheenRough,transmission,thickness,distance;
+ float iridescence,filmIor,filmThickness,anisotropy,diffuseTrans,dispersion;
+ bool legacy;
+};
+vec3 shade(int head,vec3 p,vec3 view,MaterialSample m){
+ vec3 n=m.normal,base=m.base;
+ float metal=m.metallic,rough=m.rough;
+ const float pi=3.14159265;
+ float nv=max(dot(n,view),.0001);
+ float dielectric=pow((m.indexOfRefraction-1.)/(m.indexOfRefraction+1.),2.);
+ vec3 f0=m.legacy?m.specular:mix(clamp(dielectric*m.specular,0.,1.),base,metal);
+ vec3 color=vf(head+12)*(base*(1.-metal*.77)+f0*.51)*mix(vec3(.37,.44,.55),vec3(.77,.87,1),smoothstep(-.45,1.,n.y));
+ vec3 ambientReflection=mix(v3(head+16)*.16,v3(head+13)*.55,smoothstep(-.3,.6,reflect(-view,n).y));
+ color=(color+ambientReflection*f0*(1.-rough*.58))*m.ao;
+ float alpha=max(rough*rough,.0081),a2=alpha*alpha;
+ [[dont_unroll]] for(int i=0;i<int(g[head+19]);++i){
+  int at=head+24+8*i;vec3 delta=v3(at)-p;
+  float d=max(length(delta),.001);vec3 l=delta/d;
+  float nl=dot(n,l);
+  if(nl<=0.){
+   if(m.diffuseTrans>0.){
+    float vis=vf(at+7)>.5?lightVisibility(head,p,-n,v3(at),l,vf(head+56+i)):1.;
+    color+=m.base*m.diffuseTransColor*m.diffuseTrans*(1.-metal)*(-nl)*vis*vf(at+3)*v3(at+4)/(pi*(d*d+1.));
+   }
+   continue;
+  }
+  float visibility=vf(at+7)>.5?lightVisibility(head,p,n,v3(at),l,vf(head+56+i)):1.;
+  if(visibility<=0.)continue;
+  vec3 h=vnormalize(l+view,n);
+  float nh=max(dot(n,h),0.),vh=max(dot(view,h),0.);
+  float den=nh*nh*(a2-1.)+1.;
+  float D=a2/(pi*den*den);
+  if(m.anisotropy>.0001){
+   vec3 tangent=m.anisoDirection,bitangent=cross(n,tangent);
+   float ty=alpha,tx=mix(alpha,1.,m.anisotropy*m.anisotropy);
+   float ht=dot(h,tangent)/tx,hb=dot(h,bitangent)/ty;
+   D=1./(pi*tx*ty*pow(ht*ht+hb*hb+nh*nh,2.));
+  }
+  float k=(rough+1.)*(rough+1.)*.125;
+  float G=nl/(nl*(1.-k)+k)*nv/(nv*(1.-k)+k);
+  vec3 F=f0+(1.-f0)*pow(1.-vh,5.);
+  if(m.iridescence>.0001){
+   float cosine=sqrt(max(0.,1.-(1.-vh*vh)/(m.filmIor*m.filmIor)));
+   vec3 thinFilm=.5+.5*cos((4.*pi*m.filmIor*m.filmThickness*cosine)/vec3(650,510,475));
+   F=mix(F,clamp(F*(.32+1.35*thinFilm),0.,1.),m.iridescence);
+  }
+  vec3 diffuse=(1.-F)*(1.-metal)*(1.-m.transmission)*(1.-m.diffuseTrans)*base/pi;
+  vec3 spec=F*(D*G/max(.0001,4.*nl*nv));
+  float coatN=max(dot(m.coatNormal,h),0.);
+  float coatA=max(.007,m.coatRough*m.coatRough);
+  float coatD=coatA/(pi*pow(coatN*coatN*(coatA-1.)+1.,2.));
+  float coatF=m.coat*(.04+.96*pow(1.-vh,5.));
+  vec3 sheen=m.sheen*pow(max(0.,1.-nh*nh),mix(3.,.4,m.sheenRough))*.5;
+  color+=((diffuse+spec+sheen)*(1.-coatF)+vec3(coatF*coatD*.35))*(nl*visibility*vf(at+3)/(d*d+1.))*v3(at+4);
+ }
+ return color;
+}
+vec3 vpMapNormal(int tri,int material,int channel,vec3 bary,vec3 n,vec3 data){
+ int o=vm(material,channel);
+ if(g[o]==0u)return n;
+ vec4 vertexTangent=vpCorner4(tri,14,bary);
+ vec3 t,b;
+ if(abs(vertexTangent.w)>.001&&g[o+1]==0u&&abs(vf(o+6))<.00001&&all(greaterThan(v2(o+4),vec2(0)))){
+  t=vnormalize(vertexTangent.xyz-n*dot(n,vertexTangent.xyz),vec3(1,0,0));b=cross(n,t)*sign(vertexTangent.w);
+ }else{
+  vec3 e1=v3(tri+VP_VERTEX)-v3(tri),e2=v3(tri+2*VP_VERTEX)-v3(tri);
+  vec2 a=vpMapUV(tri,o,vec3(1,0,0)),u=vpMapUV(tri,o,vec3(0,1,0))-a,v=vpMapUV(tri,o,vec3(0,0,1))-a;
+  float d=u.x*v.y-u.y*v.x;if(abs(d)<.00000001)return n;
+  vec3 roughT=(e1*v.y-e2*u.y)/d,roughB=(e2*u.x-e1*v.x)/d;
+  t=vnormalize(roughT-dot(n,roughT)*n,vec3(1,0,0));
+  b=cross(n,t)*sign(dot(cross(n,t),roughB));
+ }
+ vec3 q=data*2.-1.;q.xy*=vf(o+7);
+ return vnormalize(t*q.x+b*q.y+n*q.z,n);
+}
+MaterialSample vpSample(int head,VPHit h,VPRay ray){
+ int t=h.tri,m=vpMaterial(head,t);vec3 bary=vpBary(h.u,h.v);
+ vec3 p=v3(t),face=vnormalize(cross(v3(t+VP_VERTEX)-p,v3(t+2*VP_VERTEX)-p),vec3(0,1,0));
+ vec3 n=vnormalize(v3(t+3)*bary.x+v3(t+VP_VERTEX+3)*bary.y+v3(t+2*VP_VERTEX+3)*bary.z,face);
+ if(dot(n,-ray.d)<0.)n=-n;
+ vec4 tex[20];
+ [[dont_unroll]] for(int i=0;i<20;++i){
+  uint srgbMask=(1u<<0)|(1u<<4)|(1u<<9)|(1u<<10)|(1u<<18)|(1u<<19);
+  tex[i]=vpTexture(head,t,m,i,bary,((srgbMask>>i)&1u)!=0u);
+ }
+ vec3 c=v3(m)*vpCorner4(t,10,bary).rgb*tex[0].rgb;
+ vec4 mr=tex[1];
+ vec3 norm=vpMapNormal(t,m,2,bary,n,tex[2].rgb);
+ float occ=clamp(mix(1.,tex[3].r,vf(vm(m,3)+7)),0.,1.);
+ vec3 e=v3(m+8)*vf(m+11)*tex[4].rgb;
+ vec3 spec=v3(m+12)*vf(m+15)*tex[8].a*tex[9].rgb;
+ float coat=vf(m+17)*tex[5].r;
+ float coatRough=max(.08,vf(m+18)*tex[6].g);
+ vec3 sheen=v3(m+19)*tex[10].rgb;
+ float sheenRough=vf(m+22)*tex[11].a;
+ float tr=vf(m+23)*tex[12].r;
+ float thick=vf(m+24)*tex[13].g;
+ float iri=vf(m+29)*tex[14].r;
+ float filmThickness=mix(vf(m+31),vf(m+32),tex[15].g);
+ vec3 anisoTex=g[vm(m,16)]!=0u?tex[16].rgb:vec3(1.,.5,1.);
+ vec2 dir=anisoTex.rg*2.-1.;
+ if(dot(dir,dir)<.001)dir=vec2(1,0);else dir=normalize(dir);
+ float co=cos(vf(m+34)),si=sin(vf(m+34));dir=mat2(co,si,-si,co)*dir;
+ vec3 tangent=vpCorner4(t,14,bary).xyz;
+ if(length(tangent)<.001){
+  int map=vm(m,16);
+  vec2 a=vpMapUV(t,map,vec3(1,0,0));
+  vec2 b=vpMapUV(t,map,vec3(0,1,0))-a,d=vpMapUV(t,map,vec3(0,0,1))-a;
+  tangent=(v3(t+VP_VERTEX)-p)*d.y-(v3(t+2*VP_VERTEX)-p)*b.y;
+ }
+ vec3 fallback=normalize(cross(norm,abs(norm.y)>.91?vec3(1,0,0):vec3(0,1,0)));
+ tangent=vnormalize(tangent-norm*dot(norm,tangent),fallback);
+ vec3 anisoDirection=tangent*dir.x+cross(norm,tangent)*dir.y;
+ float diff=vf(m+35)*tex[17].a;
+ vec3 dtColor=v3(m+37)*tex[18].rgb;
+ bool legacy=(g[m+7]&16u)!=0u;
+ vec4 sg=tex[19];
+ if(legacy)spec=v3(m+40)*sg.rgb;
+ float rough=legacy?1.-(1.-vf(m+4))*sg.a:vf(m+4)*mr.g;
+ return MaterialSample(c,norm,e,spec,sheen,vpMapNormal(t,m,7,bary,n,tex[7].rgb),v3(m+25),anisoDirection,dtColor,
+ vf(m+3)*mr.b,max(.055,rough),occ,vf(m+16),coat,coatRough,sheenRough,tr,thick,vf(m+28),
+ iri,vf(m+30),filmThickness,vf(m+33)*anisoTex.b,diff,vf(m+36),legacy);
+}
+vec3 environment(int head,VPRay ray,float floorHit){
+ vec3 sky=v3(head+13),ground=v3(head+16);
+ vec3 ambient=mix(sky*.42+vec3(.035,.041,.057),sky*.57+vec3(.12,.14,.16),smoothstep(-.05,.7,ray.d.y));
+ if(floorHit>=1e25)return ambient;
+ vec3 p=ray.o+ray.d*floorHit;
+ if((g[head+3]&2u)!=0u){
+  vec2 lines=abs(fract(p.xz+.5)-.5);
+  float w=clamp(.006*floorHit,.006,.09);
+  ground*=1.+.32*(1.-smoothstep(w*.65,w*1.4,min(lines.x,lines.y)))*exp(-length(p.xz-v3(head+4).xz)*.1);
+ }
+ vec3 n=vec3(0,ray.d.y<0.?1.:-1.,0);
+ MaterialSample m=MaterialSample(ground,n,vec3(0),vec3(1),vec3(0),n,vec3(1),vec3(1,0,0),vec3(1),0.,.94,1.,1.5,0.,1.,1.,0.,0.,0.,0.,1.,0.,0.,0.,0.,false);
+ vec3 color=shade(head,p,-ray.d,m);
+ return mix(color,ambient,1.-exp(-max(0.,floorHit-2.*vf(head+9))*.044));
+}
+vec3 surfaceColor(int head,VPRay ray,VPHit h,MaterialSample m){
+ int at=vpMaterial(head,h.tri);
+ vec3 p=ray.o+ray.d*h.t;
+ vec3 result=(g[at+7]&8u)!=0u?m.base:shade(head,p,-ray.d,m)+m.emission;
+ if(int(g[head+2])==int(g[h.tri+VP_PART])){
+  float rim=pow(1.-max(0.,dot(m.normal,-ray.d)),3.);
+  result=result*.7+vec3(.035,.29,.34)*(1.+rim*.92);
+ }
+ return result;
+}
+void main(){
+ int slot=int(gl_GlobalInvocationID.z),head=slot*64;
+ ivec2 p=ivec2(gl_GlobalInvocationID.xy),dims=viewportSize(slot);
+ if(s[VP_STATE+slot*4+3]==0u||any(greaterThanEqual(p,dims)))return;
+ VPRay ray=viewportRay(head,(vec2(p)+.5)/vec2(dims),dims);
+ vec3 color=vec3(0),throughput=vec3(1);
+ [[dont_unroll]] for(int layer=0;layer<8;++layer){
+  vpFootprint=0.;
+  float floorHit=vpFloor(head,ray);
+  VPHit hit=viewportTrace(head,ray,floorHit,false);
+  if(hit.tri<0){color+=throughput*environment(head,ray,floorHit);break;}
+  int at=vpMaterial(head,hit.tri);uint mode=g[at+7]&3u;
+  vpFootprint=hit.t*vf(head+10)*2./float(dims.y);
+  MaterialSample m=vpSample(head,hit,ray);
+  vpFootprint=0.;
+  vec3 shaded=surfaceColor(head,ray,hit,m);
+  float alpha=mode==2u?vpAlpha(head,hit.tri,at,vpBary(hit.u,hit.v)):1.;
+  float transmit=m.transmission*(1.-m.metallic);
+  // Layered blend and a bounded thin-volume refraction approximation.
+  float visibility=alpha*(1.-transmit*.93);
+  color+=throughput*visibility*shaded;
+  if(visibility>.999)break;
+  throughput*=1.-visibility;
+  if(m.distance>0.&&transmit>0.)throughput*=mix(vec3(1),pow(max(m.attenuation,vec3(.0001)),vec3(m.thickness/m.distance)),transmit);
+  if(max(throughput.r,max(throughput.g,throughput.b))<.004)break;
+  ray.o+=ray.d*(hit.t+.00015);
+  if(transmit>.01){
+   if(m.dispersion>.001){
+    // Channel-separated first transmitted hit; deliberately bounded, not a spectral path tracer.
+    vec3 split=vec3(0);
+    float spread=(m.indexOfRefraction-1.)*.025*m.dispersion;
+    for(int channel=0;channel<3;++channel){
+     float ior=max(1.,m.indexOfRefraction+float(channel-1)*spread);
+     VPRay bent=VPRay(ray.o,vnormalize(refract(ray.d,m.normal,1./ior),ray.d));
+     bent.o+=.00035*bent.d;
+     float ground=vpFloor(head,bent);VPHit second=viewportTrace(head,bent,ground,false);
+     vec3 behind;
+     if(second.tri<0)behind=mix(v3(head+13)*.65,v3(head+16)*.35,float(ground<1e25));
+     else{
+      int mat=vpMaterial(head,second.tri);vec3 bary=vpBary(second.u,second.v);
+      behind=v3(mat)*vpTexture(head,second.tri,mat,0,bary,true).rgb*.6;
+     }
+     split[channel]=behind[channel];
+    }
+    color+=throughput*split;break;
+   }
+   vec3 bent=refract(ray.d,m.normal,1./max(m.indexOfRefraction,1.));
+   ray.d=vnormalize(mix(ray.d,bent,transmit*.55),ray.d);
+  }
+  if(layer==7)color+=throughput*environment(head,ray,vpFloor(head,ray));
+ }
+ color*=vf(head+60);
+ color=clamp(color/(.85+color),0.,1.);
+ uvec3 q=uvec3(round(color*1023.));
+ vpPixel[slot*VP_STRIDE+p.y*VP_SIDE+p.x]=q.r|(q.g<<10)|(q.b<<20);
+}

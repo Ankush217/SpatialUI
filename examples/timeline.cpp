@@ -1,4 +1,5 @@
 #include "SpatialUI/Tensor/Recipes.hpp"
+#include "SpatialUI/Glass/Testing.hpp"
 #include "SpatialUI/Tensor/Layout.hpp"
 #include "SpatialUI/Tensor/ColorVolume.hpp"
 #include <algorithm>
@@ -23,18 +24,19 @@ static Element tag(Element a,unsigned group,uint32_t tags){
 }
 int main(int argc,char** argv){
  try{
-  bool validation=false,reduced=false,startExploded=false,trace=false;int frames=0;std::filesystem::path capture;
+  bool validation=false,reduced=false,startExploded=false,trace=false,selfTest=false;int frames=0;std::filesystem::path capture;
   for(int i=1;i<argc;i++){
    const std::string a=argv[i];
    if(a=="--validate")validation=true;else if(a=="--reduce-motion")reduced=true;
    else if(a=="--exploded")startExploded=true;
+   else if(a=="--self-test")selfTest=true;
    else if(a=="--trace-actions")trace=true;
    else if(a=="--frames"&&i+1<argc){frames=std::stoi(argv[++i]);if(frames<1)throw std::invalid_argument("Use positive frame limit");}
    else if(a=="--capture"&&i+1<argc)capture=argv[++i];
-   else if(a=="--help"){std::cout<<"SpatialTimeline [--exploded] [--validate] [--reduce-motion]\nAudio-track colors show example levels (no audio decoding). Drag a clip to move it. Use Rename for the selected clip, then Enter or Esc. 1 separates/restacks tracks; 2 renames; T changes theme.\n";return 0;}
+   else if(a=="--help"){std::cout<<"SpatialTimeline [--exploded] [--validate] [--reduce-motion] [--self-test]\nAudio-track colors show example levels (no audio decoding). Drag a clip to move it. Use Rename for the selected clip, then Enter or Esc. 1 separates/restacks all tracks; 2 renames; 8 expands/collapses one track. Tab selects a keyboard target; Left/Right nudge the focused clip.\n";return 0;}
    else throw std::invalid_argument("Unknown or incomplete option: "+a);
   }
-  if(!capture.empty()&&!frames)throw std::invalid_argument("--capture needs --frames");
+  if(!capture.empty()&&!frames&&!selfTest)throw std::invalid_argument("--capture needs --frames or --self-test");
   Scene scene({0,reduced,{}});
   scene.add(R::panel({430,364,744,582,-62}));
   scene.add(R::label({245,119,260,45,5},scene.text("S P A T I A L U I  /  S T U D I O"),12,Align::left));
@@ -64,12 +66,12 @@ int main(int argc,char** argv){
   };
   const auto narration=scene.colorField(envelope({.18f,.7f,.38f,.91f,.35f,.67f,.15f,.36f}));
   const auto music=scene.colorField(envelope({.08f,.24f,.47f,.71f,.96f,.55f,.39f,.25f,.12f}));
-  Id firstClip=0;
+  Id firstClip=0;std::array<Id,3> trackLanes{};
   for(unsigned i=0;i<3;i++){
    const float y=287.f+83.f*i;
    auto lane=R::panel({454,y,665,68,5},Material::neutral);
    set(lane,field::opacity,.81f);set(lane,field::radius,12);
-   Id laneId=scene.add(decorate(lane,i+1,Track,colors[i],.17f));
+   Id laneId=trackLanes[i]=scene.add(decorate(lane,i+1,Track,colors[i],.17f));
    auto label=R::label({0,0,107,40,9},scene.text(tracks[i]),16);
    layout::relate(label,laneId,Anchor::start,Anchor::center,60,0);
    scene.add(tag(label,i+1,Track));
@@ -105,17 +107,19 @@ int main(int argc,char** argv){
   set(statusLabel,field::pinned,1);scene.add(statusLabel);
   auto detail=R::label({454,253,380,25,32},scene.text("Detail: clip coordinates in seconds"),12);
   set(detail,field::minZoom,1.2f);scene.add(detail);
-  const std::array<std::string_view,5> tools{"3 Shelf","4 Cutaway","5 Detail","6 Dual view","7 Compact"};
-  for(int i=0;i<5;i++){
-   auto button=R::button({210.f+105.f*i,638,97,25,26},scene.text(tools[i]),40+i);
+  const Text trackMode=scene.text("8 Expand track");
+  const std::array<std::string_view,6> tools{"3 Shelf","4 Cutaway","5 Detail","6 Dual view","7 Compact","8 Expand track"};
+  for(int i=0;i<6;i++){
+   auto button=R::button({169.f+104.f*i,638,100,27,26},i==5?trackMode:scene.text(tools[i]),40+i);
    set(button,field::shortcut,float(112+i));set(button,field::pinned,1);
    set(button,field::retainFocus,1);set(button,field::fontSize,12);set(button,field::radius,9);scene.add(button);
   }
   Window window({G::Runtime::executableDirectory(argv[0]),"SpatialUI | Tensor Timeline","tensor",{},validation,false},std::move(scene));
   Query tracksQuery;tracksQuery.tagsAll=Track;
   bool exploded=false,split=false,shelf=false,cut=false,detailOn=false,compact=false;
+  unsigned expandedTrack=0;
   auto updateViews=[&](){
-   Views v;v.primary=Camera{0,exploded?.22f:0.f,detailOn?1.27f:1.f};
+   Views v;v.primary=Camera{0,exploded?.22f:expandedTrack?.16f:0.f,detailOn?1.27f:1.f};
    if(split){v.secondary=Camera{.32f,-.17f,1.f};v.divider=.49f;}
    if(cut)v.first.maximum=18;
    window.setViews(v);
@@ -123,28 +127,41 @@ int main(int argc,char** argv){
   const std::array<FieldEdit,2> home{{{firstClip,field::width,98},{firstClip,field::roll,0}}};
   const std::array<FieldEdit,2> folded{{{firstClip,field::width,64},{firstClip,field::roll,-.10f}}};
   window.defineArrangement("full",home);window.defineArrangement("compact",folded);
-  auto toggle=[&](){
-   exploded=!exploded;
-   constexpr std::array<Depth,3> layers{{{1,-120},{2,0},{3,120}}};
-   if(exploded)window.arrangeDepth(tracksQuery,layers);else window.arrangeDepth(tracksQuery,{});
-   updateViews();
-   window.setCaption(modeLabel,exploded?"DEPTH / TRACK":"FLAT VIEW");
-   window.setCaption(explodeLabel,exploded?"1  Restack tracks":"1  Separate tracks");
+  auto isClip=[&](Id id){return id&&(uint32_t(get(window.authored(id),field::tags))&Clip);};
+  auto activeClip=[&](){
+   for(Id id:{window.editing(),window.focused(),window.selected()})if(isClip(id))return id;
+   return Id(0);
   };
-  if(startExploded)toggle();
+  auto updateDepth=[&](){
+   std::array<Depth,3> layers{{{1,-120},{2,0},{3,120}}};
+   if(expandedTrack)for(auto& layer:layers)layer.offset=layer.group==expandedTrack?110.f:-65.f;
+   if(exploded||expandedTrack)window.arrangeDepth(tracksQuery,layers);
+   else window.arrangeDepth(tracksQuery,{});
+   updateViews();
+   window.setCaption(modeLabel,expandedTrack?tracks[expandedTrack-1]:exploded?"DEPTH / TRACK":"FLAT VIEW");
+   window.setCaption(explodeLabel,exploded?"1  Restack tracks":"1  Separate tracks");
+   window.setCaption(trackMode,expandedTrack?"8 Collapse track":"8 Expand track");
+  };
+  if(startExploded){exploded=true;updateDepth();}
   window.select(firstClip);
   Id dragged=0;float dragBase=0;
   float lastSeek=-1;bool drafting=false;
-  for(int n=0;!window.closed()&&(!frames||n<frames);){
-   if(!window.frame({},n+1==frames?capture:std::filesystem::path{}))continue;
-   ++n;
+  auto moveClip=[&](Id id,float target){
+   auto clip=window.authored(id);const float half=get(clip,field::width)*.5f;
+   const float x=std::clamp(target,244.f+half,779.f-half);
+   if(std::abs(x-get(clip,field::x))<.05f)return;
+   set(clip,field::x,x);window.write(id,clip);
+   char msg[48];std::snprintf(msg,sizeof(msg),"Clip position  %04.1f s",double((x-half-244.f)/26.5f));
+   window.setCaption(status,msg);
+  };
+  auto process=[&](){
    if(auto picked=window.takeCycle()){
     if(uint32_t(get(window.authored(picked),field::tags))&Clip){window.select(picked);window.setCaption(status,"Cycled to another clip under pointer.");}
    }
    if(auto a=window.takeAction()){
-    if(a->code==1){toggle();}
+    if(a->code==1){exploded=!exploded;expandedTrack=0;updateDepth();}
     else if(a->code==2){
-     const auto id=window.selected();if(id){window.beginEdit(id);window.setCaption(status,"Type, Enter to save, Esc to cancel.");}
+     const auto id=activeClip();if(id){window.select(id);window.beginEdit(id);window.setCaption(status,"Type, Enter to save, Esc to cancel.");}
     }else if(a->code==40){
      shelf=!shelf;auto id=window.selected();
      window.setFocusShelf(shelf&&id?std::optional<Shelf>(Shelf{uint32_t(get(window.authored(id),field::group)),85,.48f,16}):std::nullopt);
@@ -152,7 +169,13 @@ int main(int argc,char** argv){
     else if(a->code==42){detailOn=!detailOn;updateViews();}
     else if(a->code==43){split=!split;updateViews();}
     else if(a->code==44){compact=!compact;window.playArrangement(compact?"compact":"full",11);}
-    else if(a->code==12){window.beginEdit(project);window.setCaption(status,"Editing the sequence name.");}
+    else if(a->code==45){
+     if(expandedTrack)expandedTrack=0;
+     else if(const Id clip=activeClip()){
+      window.select(clip);expandedTrack=unsigned(get(window.authored(clip),field::group));
+     }
+     exploded=false;updateDepth();
+    }else if(a->code==12){window.beginEdit(project);window.setCaption(status,"Editing the sequence name.");}
     else if(a->code>=100&&a->code<109){window.select(a->tensor);window.setCaption(status,"Selected. Drag or rename this clip.");}
    }
    auto p=window.pointer();Id source=p.active?p.active:p.released;
@@ -169,19 +192,71 @@ int main(int argc,char** argv){
      dragged=source;dragBase=get(window.authored(source),field::x);
      if(window.selected()!=source)window.select(source);
     }
-    if(p.dragging){
-     auto clip=window.authored(source);float half=get(clip,field::width)*.5f;
-     float x=std::clamp(dragBase+p.dx,244.f+half,779.f-half);
-     if(std::abs(x-get(clip,field::x))>.05f){
-      set(clip,field::x,x);window.write(source,clip);
-      char msg[37];std::snprintf(msg,sizeof(msg),"Clip position  %04.1f s",double((x-half-244.f)/26.5f));
-      window.setCaption(status,msg);
-     }
+    if(p.dragging)moveClip(source,dragBase+p.dx);
+   }
+   const int key=window.lastInput().key;
+   if(!window.editing()&&(key==120||key==121)){
+    const Id clip=window.focused();
+    if(isClip(clip)){
+     window.select(clip);
+     moveClip(clip,get(window.authored(clip),field::x)+(key==120?-6.625f:6.625f));
     }
    }
    if(!p.active)dragged=0;
    if(drafting&&!window.editing())window.setCaption(status,"Rename finished. Drag to move.");
    drafting=window.editing()!=0;
+  };
+  if(selfTest){
+   using G::testing::expect;
+   window.setReducedMotion(true);
+   auto pump=[&](G::Input input={}){
+    G::testing::step(window,input);process();
+   };
+   auto pointer=[&](G::Pointer p,float x,float y){pump(G::Input{-1,p,x,y});};
+   auto click=[&](float x,float y){pointer(G::Pointer::press,x,y);pointer(G::Pointer::release,x,y);};
+   const auto near=[](float a,float b){return std::abs(a-b)<.25f;};
+   pump();
+   const auto orderedLanes=window.query(Query{.role=Role::panel,.tagsAll=Track});
+   expect(std::all_of(trackLanes.begin(),trackLanes.end(),[&](Id id){
+    return std::find(orderedLanes.begin(),orderedLanes.end(),id)!=orderedLanes.end();
+   }),"All three track lanes are present in the actual demo");
+   const auto baseline=window.solved(firstClip);
+   click(baseline.x,baseline.y);
+   expect(window.selected()==firstClip&&window.focused()==firstClip,"Clip selection and keyboard focus come from a real GPU hit");
+   pointer(G::Pointer::press,baseline.x,baseline.y);
+   pointer(G::Pointer::move,baseline.x+28,baseline.y);
+   pointer(G::Pointer::release,baseline.x+28,baseline.y);
+   pump(G::Input{121});
+   const float moved=baseline.x+28.f+6.625f;
+   expect(near(get(window.authored(firstClip),field::x),moved),"Real pointer drag and keyboard nudge update the same clip");
+   pump(G::Input{110});pump();
+   expect(window.solved(trackLanes[0]).z<window.solved(trackLanes[1]).z&&
+          window.solved(trackLanes[1]).z<window.solved(trackLanes[2]).z,"Three tracks have distinct ordered Z values");
+   pump(G::Input{110});pump(G::Input{117});pump();
+   expect(expandedTrack==1&&window.solved(firstClip).z>baseline.z+100&&
+          window.solved(trackLanes[1]).z<0&&window.solved(trackLanes[2]).z<0,"Single-track edit view keeps other tracks as context");
+   pump(G::Input{111});
+   expect(window.editing()==firstClip&&window.focused()==firstClip,"Rename targets the same focused ID while expanded");
+   const Text cap=Text(get(window.authored(firstClip),field::caption));
+   window.selectText(0,window.caption(cap).size());window.insertText("Opening take 2");
+   click(689,638);pump();
+   expect(!expandedTrack&&window.editing()==firstClip&&window.focused()==firstClip&&window.selected()==firstClip,
+          "Clicking Collapse does not steal focus or destroy the draft");
+   window.finishEdit();
+   pump();
+   const auto restored=window.solved(firstClip);
+   expect(window.caption(cap)=="Opening take 2"&&near(restored.x,moved)&&near(restored.z,baseline.z)&&window.focused()==firstClip,
+          "Collapsed view keeps ID, renamed value, moved position and keyboard focus");
+   pump(G::Input{-1,G::Pointer::move,restored.x,restored.y});
+   expect(window.hovered()==firstClip,"The same clip remains pickable at its edited position");
+   if(!capture.empty()){
+    bool saved=false;for(int i=0;i<30&&!saved;++i)saved=window.frame(G::Input{-1,G::Pointer::move,restored.x,restored.y,.016f},capture);
+    expect(saved,"Rendered capture was not saved");
+   }
+   std::cout<<"PASS: stock Tensor Timeline: three depths, drag and keyboard move, single-track expand, rename and collapse keep ID, value, and keyboard focus.\n";
+  }else for(int n=0;!window.closed()&&(!frames||n<frames);){
+   if(!window.frame({},n+1==frames?capture:std::filesystem::path{}))continue;
+   ++n;process();
   }
   if(trace&&window.selected()){
    auto id=window.selected();auto clip=window.authored(id);

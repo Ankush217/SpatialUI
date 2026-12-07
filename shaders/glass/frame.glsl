@@ -3,7 +3,7 @@
 #endif
 // The calculator scene and its persistent state live in one GPU buffer.
 layout(std430,set=0,binding=0) SCENE_QUAL buffer SceneState { uint s[]; };
-layout(push_constant) uniform Frame { vec4 viewport; vec4 pointer; ivec4 event; } pc;
+layout(push_constant) uniform Frame { vec4 viewport; vec4 pointer; ivec4 event; vec4 outputColor; } pc;
 const vec2 design=vec2(860,720);
 vec2 scenePoint(vec2 px) {
  float z = min(pc.viewport.x/450.,pc.viewport.y/design.y);

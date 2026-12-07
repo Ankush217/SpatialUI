@@ -1,3 +1,4 @@
+#include <SpatialUI/Core/ExecutablePath.hpp>
 #include "SpatialUI/Application/Application.hpp"
 #include "SpatialUI/Application/Window.hpp"
 #include "SpatialUI/Scene/Panel.hpp"
@@ -20,7 +21,7 @@ int main(int argc, char *argv[]) {
 
     if (argc > 0)
       std::filesystem::current_path(
-          std::filesystem::path{argv[0]}.parent_path());
+          spatialui::core::executableDirectory(argv[0]));
 
     spatialui::application::Window window{"SpatialUI", 1280, 720};
 

@@ -1,5 +1,6 @@
 #include "SpatialUI/Tensor/Scene.hpp"
 #include "TextEngine.hpp"
+#include "ViewportData.hpp"
 #include "Ime.hpp"
 #include "SpatialUI/Tensor/Replay.hpp"
 #define GLFW_INCLUDE_NONE
@@ -12,12 +13,23 @@
 
 namespace spatialui::tensor {
 namespace {
-constexpr std::size_t control=400, input=512, computed=8704, atlas=16384, choreography=12800, colorBase=58880, colorStride=72, pathBase=61184, pathStride=324;
+constexpr std::size_t control=400, pickDiagnosticsBase=432, input=512, computed=8704, atlas=16384, choreography=12800, colorBase=58880, colorStride=72, pathBase=61184, pathStride=324;
+constexpr std::size_t lightBlock=13248;
 static_assert(pathBase+vector::maxPaths*pathStride<=65536);
 uint32_t bits(float f){return std::bit_cast<uint32_t>(f);}
 float real(uint32_t x){return std::bit_cast<float>(x);}
 std::size_t ix(Row r,std::size_t c){auto row=static_cast<std::size_t>(r);if(row>=8||c>=8)throw std::out_of_range("Tensor index");return row*8+c;}
 bool whole(float x,float lo,float hi){return x>=lo&&x<=hi&&std::floor(x)==x;}
+void validateLight(const Light& l){
+ auto within=[](float v,float lo,float hi){return std::isfinite(v)&&v>=lo&&v<=hi;};
+ if(!within(l.x,-3000,3000)||!within(l.y,-3000,3000)||!within(l.z,-3000,3000)||
+    !within(l.color.r,0,1)||!within(l.color.g,0,1)||!within(l.color.b,0,1)||
+    !within(l.strength,0,16)||!within(l.range,1,1800))throw std::invalid_argument("Invalid tensor scene light");
+}
+void validateRayPolicy(RayTracing p){
+ if(p!=RayTracing::off&&p!=RayTracing::sceneControlled&&p!=RayTracing::always)
+  throw std::invalid_argument("Invalid tensor ray tracing policy");
+}
 void validCamera(Camera a){
  if(!std::isfinite(a.yaw)||!std::isfinite(a.pitch)||!std::isfinite(a.zoom)||
  std::abs(a.yaw)>1.35f||std::abs(a.pitch)>1.05f||a.zoom<.3f||a.zoom>3.f)
@@ -68,12 +80,14 @@ void Scene::validate(const Element& a)const{
  if(G(3)==float(Shape::vectorPath)&&(!whole(T(6),1,float(paths_.size()))||T(7)<0||T(7)>1))throw std::invalid_argument("Invalid vector resource or morph");
  if(((G(4)!=0||G(6)!=0)&&(G(4)>=G(6)||G(4)<-5000||G(6)>5000))||
     ((G(5)!=0||G(7)!=0)&&(G(5)>=G(7)||G(5)<-5000||G(7)>5000)))throw std::invalid_argument("Invalid clip lanes");
- if(!whole(M(0),0,float(Material::hologram))||M(1)<0||M(1)>1)throw std::invalid_argument("Invalid tensor material");
+ if(!whole(M(0),0,float(Material::viewport3D))||M(1)<0||M(1)>1)throw std::invalid_argument("Invalid tensor material");
+ if(M(0)==float(Material::viewport3D)&&(!whole(T(6),1,float(viewports_.size()))||G(3)!=float(Shape::rounded)))
+  throw std::invalid_argument("Viewport3D requires a rounded panel and valid viewport resource");
  if(get(a,field::materialDetail)<0||get(a,field::materialDetail)>1)throw std::invalid_argument("Invalid material detail");
  for(int i=2;i<6;i++)if(M(i)<0||M(i)>1)throw std::invalid_argument("Invalid material tint");
  if(!whole(M(6),0,float(colors_.size()))||M(7)<0||M(7)>1||((M(6)==0)!=(M(7)==0)))throw std::invalid_argument("Invalid color field or mix");
  if(!whole(I(0),0,16777215)||!whole(I(1),0,1)||!whole(I(2),0,1)||!(I(3)==0||whole(I(3),110,118)))throw std::invalid_argument("Invalid tensor input lanes");
- if(!whole(I(4),0,1)||!whole(I(5),0,1))throw std::invalid_argument("Invalid pointer/focus policy");
+ if(!whole(I(4),0,1)||!whole(I(5),0,1)||!whole(I(7),0,7))throw std::invalid_argument("Invalid pointer/focus policy");
  if(M(0)==float(Material::ink)&&(I(0)!=0||I(2)!=0))throw std::invalid_argument("Ink-only tensors cannot take or block pointer input");
  if(A(3)<.15f||A(3)>4||A(4)<0||A(4)>80||std::abs(A(5))>25.f)throw std::invalid_argument("Invalid tensor animation lanes");
  if(!whole(L(0),0,3)||!whole(L(1),0,3)||std::abs(L(2))>1024||std::abs(L(3))>1024)throw std::invalid_argument("Invalid tensor anchors");
@@ -92,8 +106,13 @@ void Scene::validate(const Element& a)const{
 }
 void Scene::validateGraph(std::span<const Element> elements){
  const auto entry=[&](std::size_t index){return Id(get(elements[index],field::parent));};
+ std::array<bool,viewport::maxViewports> bound{};
  for(std::size_t i=0;i<elements.size();i++){
   auto id=entry(i);auto& element=elements[i];
+  if(get(element,field::material)==float(Material::viewport3D)){
+   auto slot=unsigned(get(element,field::viewport3D));
+   if(slot<1||slot>bound.size()||std::exchange(bound[slot-1],true))throw std::invalid_argument("One panel per viewport resource");
+  }
   Layout layout=Layout(uint32_t(get(element,field::layoutKind)));
   if((layout==Layout::free)!=(id==0))throw std::invalid_argument("Constraint requires exactly one parent");
   if(layout==Layout::grid||layout==Layout::row||layout==Layout::column){
@@ -112,6 +131,12 @@ Id Scene::add(const Element& a){
  validate(a);if(tensors_.size()>=maxElements)throw std::length_error("Scene tensor capacity exceeded");
  tensors_.push_back(a);return Id(tensors_.size());
 }
+LightId Scene::addLight(Light l){
+ validateLight(l);
+ if(lights_.size()>=maxLights)throw std::length_error("Tensor scene light capacity exceeded");
+ lights_.push_back(l);
+ return LightId(lights_.size());
+}
 static void validCaption(std::string_view t){validUtf8(t);}
 Text Scene::text(std::string_view t){
  validCaption(t);if(text_.size()>=maxText)throw std::length_error("Tensor text resource limit exceeded");
@@ -124,6 +149,70 @@ vector::PathId Scene::vectorMorph(const vector::Path& from,const vector::Path& t
   throw std::invalid_argument("Morph paths need the same segment count and fill rule");
  if(paths_.size()==vector::maxPaths)throw std::length_error("Vector resource budget exceeded");
  paths_.push_back({from,to});return vector::PathId(paths_.size());
+}
+viewport::Id Scene::viewport3D(viewport::Model m,viewport::Settings settings){
+ if(viewports_.size()>=viewport::maxViewports)throw std::length_error("Viewport3D scene limit exceeded");
+ viewport::validate(settings,m);
+ viewports_.push_back({std::move(m),std::move(settings),1});
+ return viewport::Id(viewports_.size());
+}
+const viewport::Model& Window::viewportModel(viewport::Id id)const{
+ if(!id||id>scene_.viewports_.size())throw std::out_of_range("Viewport3D ID");
+ return scene_.viewports_[id-1].model;
+}
+const viewport::Settings& Window::viewportSettings(viewport::Id id)const{
+ (void)viewportModel(id);return scene_.viewports_[id-1].settings;
+}
+void Window::setViewport(viewport::Id id,const viewport::Settings& settings){
+ const auto& model=viewportModel(id);
+ auto& v=scene_.viewports_[id-1];
+ auto copy=settings;
+ const unsigned next=v.revision==0xffffffffu?1:v.revision+1;
+ auto h=viewport::pack(copy,model,next);
+ const std::size_t off=(id-1)*viewport::headerWords;
+ runtime_.writeViewport(off,std::span(h).first(20));
+ runtime_.writeViewport(off+24,std::span(h).subspan(24));
+ v.settings=std::move(copy);v.revision=next;
+}
+struct Window::ViewportUploads { std::array<viewport::MeshUpload,viewport::maxViewports> mesh; };
+void Window::uploadViewports(viewport::Id replace,const Scene::Viewport* replacement){
+ auto next=std::make_unique<ViewportUploads>();
+ std::vector<uint32_t> gpu(viewport::maxViewports*viewport::headerWords);
+ for(unsigned j=0;j<scene_.viewports_.size();++j){
+  const auto& v=replace==j+1?*replacement:scene_.viewports_[j];
+  auto header=viewport::pack(v.settings,v.model,v.revision);
+  viewport::appendModel(v.model,gpu,std::span(header),next->mesh[j]);
+  std::copy(header.begin(),header.end(),gpu.begin()+j*viewport::headerWords);
+ }
+ runtime_.viewportData(gpu,unsigned(scene_.viewports_.size()));
+ vpUploads_=std::move(next);
+}
+void Window::replaceViewportModel(viewport::Id id,viewport::Model model,const viewport::Settings& settings){
+ (void)viewportModel(id);
+ auto& old=scene_.viewports_[id-1];
+ Scene::Viewport next{std::move(model),settings,old.revision==0xffffffffu?1:old.revision+1};
+ next.settings.selectedPart=0;
+ uploadViewports(id,&next); // Validate and upload before changing the authored resource.
+ old=std::move(next);
+}
+void Window::setViewportPose(viewport::Id id,std::vector<viewport::Triangle> pose){
+ (void)viewportModel(id);
+ auto& v=scene_.viewports_[id-1];
+ const auto& mesh=vpUploads_->mesh[id-1];
+ auto words=viewport::refit(mesh,pose,v.model.triangles);
+ runtime_.writeViewport(mesh.offset,words);
+ const uint32_t revision=v.revision==0xffffffffu?1:v.revision+1;
+ runtime_.writeViewport((id-1)*viewport::headerWords,std::span(&revision,1));
+ v.model.triangles=std::move(pose);v.revision=revision;
+}
+viewport::Extent Window::viewportExtent(viewport::Id id){
+ (void)viewportModel(id);const auto s=runtime_.state();const auto offset=13200+(id-1)*4;
+ return {s[offset],s[offset+1]};
+}
+std::optional<viewport::Hit> Window::viewportHit(){
+ const auto s=runtime_.state();
+ if(!s[13232])return {};
+ return viewport::Hit{s[13232],s[13233],s[13234],{real(s[13235]),real(s[13236]),real(s[13237])},real(s[13238])};
 }
 color::FieldId Scene::colorField(const color::Field& field){
  color::validate(field);
@@ -179,8 +268,44 @@ Window::Window(glass::Config config,Scene scene):scene_(std::move(scene)),runtim
   }
   runtime_.update(pathBase+i*pathStride,words);
  }
+ if(!scene_.viewports_.empty()){
+  uploadViewports();
+  const auto count=uint32_t(scene_.viewports_.size());
+  runtime_.update(13216,{&count,1});
+ }
  sendAll(scene_.tensors_);
+ validateRayPolicy(scene_.options_.rayTracing);
+ uploadLighting();
 }
+void Window::uploadLighting(){
+ std::array<uint32_t,4+Scene::maxLights*8> words{};
+ words[0]=uint32_t(scene_.lights_.size());
+ words[1]=uint32_t(rayTracingActive());
+ for(std::size_t i=0;i<scene_.lights_.size();++i){
+  const auto& l=scene_.lights_[i];
+  const std::size_t at=4+i*8;
+  words[at]=bits(l.x);words[at+1]=bits(l.y);words[at+2]=bits(l.z);words[at+3]=bits(l.range);
+  words[at+4]=bits(l.color.r*l.strength);words[at+5]=bits(l.color.g*l.strength);words[at+6]=bits(l.color.b*l.strength);
+  words[at+7]=uint32_t(l.shadows);
+ }
+ runtime_.update(lightBlock,words);
+}
+LightId Window::addLight(Light l){
+ auto id=scene_.addLight(l);uploadLighting();return id;
+}
+const Light& Window::light(LightId id)const{
+ if(!id||id>scene_.lights_.size())throw std::out_of_range("Tensor scene light ID");
+ return scene_.lights_[id-1];
+}
+void Window::setLight(LightId id,Light l){
+ (void)light(id);validateLight(l);scene_.lights_[id-1]=l;uploadLighting();
+}
+bool Window::rayTracingActive()const noexcept{
+ const auto& o=scene_.options_;
+ return o.rayTracing==RayTracing::always||(o.rayTracing==RayTracing::sceneControlled&&o.sceneRayTracing);
+}
+void Window::setRayTracing(RayTracing p){validateRayPolicy(p);scene_.options_.rayTracing=p;uploadLighting();}
+void Window::setSceneRayTracing(bool on){scene_.options_.sceneRayTracing=on;uploadLighting();}
 Window::~Window()=default;
 Id Window::checkId(Id id)const{if(id==0||id>scene_.tensors_.size())throw std::out_of_range("Tensor ID");return id;}
 const Element& Window::authored(Id id)const{return scene_.tensors_[checkId(id)-1];}
@@ -531,6 +656,15 @@ std::optional<Action> Window::takeAction(){
  return Action{d[8],d[7]};
 }
 Id Window::hovered(){return runtime_.state()[4];}
+PickDiagnostics Window::pickDiagnostics(){
+ const auto state=runtime_.state();
+ const auto p=pickDiagnosticsBase;
+ return {state[4],state[p],state[p+1],state[p+2],PickReason(state[p+3]),real(state[p+4])};
+}
+WindowDiagnostics Window::diagnostics()const{
+ return {frameNumber_,scene_.tensors_.size(),scene_.text_.size(),scene_.colors_.size(),
+         scene_.paths_.size(),scene_.viewports_.size(),runtime_.diagnostics()};
+}
 Sample Window::solved(Id id){
  auto d=runtime_.state();auto p=computed+(checkId(id)-1)*32;
  return {real(d[p]),real(d[p+1]),real(d[p+2]),real(d[p+3])*2,real(d[p+4])*2,real(d[p+18]),real(d[p+19]),real(d[p+20])};

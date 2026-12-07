@@ -90,7 +90,8 @@ struct TextEngine::Impl {
   FcConfig* config=FcInitLoadConfigAndFonts();
   if(config){
    for(const char* n:{"Inter.ttf","fonts/NotoSansArabic-Regular.ttf","fonts/NotoSansBengali-Regular.ttf","fonts/NotoSansHebrew-Regular.ttf"}){
-    auto f=(folder/n).string();if(std::filesystem::exists(f))FcConfigAppFontAddFile(config,reinterpret_cast<const FcChar8*>(f.c_str()));
+    const auto path=folder/n;
+    const auto f=path.u8string();if(std::filesystem::exists(path))FcConfigAppFontAddFile(config,reinterpret_cast<const FcChar8*>(f.c_str()));
    }
    pango_fc_font_map_set_config(PANGO_FC_FONT_MAP(map),config);FcConfigDestroy(config);
   }

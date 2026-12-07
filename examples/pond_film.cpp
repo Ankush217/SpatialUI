@@ -1,3 +1,4 @@
+#include <SpatialUI/Core/ExecutablePath.hpp>
 #include <SpatialUI/Animation/IllustratedFilm.hpp>
 #include <algorithm>
 #include <cmath>
@@ -7,8 +8,8 @@ using namespace spatialui::animation;
 
 int main(int argc,char** argv) try {
     namespace fs=std::filesystem;
-    auto executable=fs::canonical("/proc/self/exe");
-    IllustratedFilm film(800,640,45,executable.parent_path()/"pond-art.svg",[](Canvas& c,double t){
+    const auto executable=spatialui::core::executableDirectory(argc?argv[0]:nullptr);
+    IllustratedFilm film(800,640,45,executable/"pond-art.svg",[](Canvas& c,double t){
         constexpr auto L=Ease::linear;
         auto key=[&](std::initializer_list<Key> k){return sample(t,k);};
         const auto stride=key({{0,0},{3,0},{4,1},{11,1},{12,0},{32,0},{34,1},{41,1},{43,0}});

@@ -1,6 +1,8 @@
 #include "SpatialUI/Tensor/Accessibility.hpp"
+#ifdef SPATIALUI_ATSPI
 #include <gio/gio.h>
 #include <atspi/atspi-constants.h>
+#endif
 #include <algorithm>
 #include <array>
 #include <limits>
@@ -20,6 +22,7 @@ std::vector<SemanticNode> semantics(Window& w){
  }
  return result;
 }
+#ifdef SPATIALUI_ATSPI
 namespace {
 constexpr Id frameId=std::numeric_limits<Id>::max();
 const char* accessible="org.a11y.atspi.Accessible";const char* action="org.a11y.atspi.Action";
@@ -252,4 +255,13 @@ Accessibility::~Accessibility()=default;
 void Accessibility::pump(){p_->pump();}
 bool Accessibility::connected()const{return p_->embedded;}
 std::string Accessibility::busName()const{return p_->name()?p_->name():"";}
+#else
+// The semantic tree is portable; the AT-SPI transport is Linux-only.
+struct Accessibility::Impl {};
+Accessibility::Accessibility(Window&,std::string):p_(std::make_unique<Impl>()){}
+Accessibility::~Accessibility()=default;
+void Accessibility::pump(){}
+bool Accessibility::connected()const{return false;}
+std::string Accessibility::busName()const{return {};}
+#endif
 }

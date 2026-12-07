@@ -1,4 +1,6 @@
 const int AUTH=512, SOLVED=8704, TEXT_ATLAS=16384, LIMIT=128, TEXT_LIMIT=128;
+// Read-only result block; drag scratch occupies words 50–70.
+const int PICK_DIAGNOSTICS=432;
 const int HOVER=4, PRESSED=5, FOCUS=6, ACTION=7, ACTIONID=8, THEME=9, REDUCED=10, MOTION=11, WEIGHTS=12, CLOCK=16;
 const float MISS=-1e7;
 int countTensors(){return min(int(s[400]),LIMIT);}

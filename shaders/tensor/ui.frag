@@ -1,11 +1,19 @@
-#version 450
+#version 460
+#ifdef SPATIALUI_UI_RT
+#extension GL_EXT_ray_query : require
+#endif
 #extension GL_EXT_control_flow_attributes : require
 #define SCENE_QUAL readonly
 #include "../glass/frame.glsl"
 #include "tensor.glsl"
+#include "viewport_common.glsl"
+layout(std430,set=0,binding=3) readonly buffer ViewportPixels { uint vpPixel[]; };
 #include "color_field.glsl"
 #include "../glass/material.glsl"
+#include "../glass/hdr.glsl"
 #include "surfaces.glsl"
+#include "lighting.glsl"
+#include "tiles.glsl"
 #include "../glass/typography.glsl"
 layout(location=0) out vec4 result;
 bool documentLine(int i){
@@ -46,7 +54,23 @@ vec4 caption(int i,vec2 uv){
  }
  return vec4(alpha,sel,care,under);
 }
-vec3 drawTensor(int i,Intersection sampleHit,vec3 c,vec3 a,vec3 b,vec4 label,vec3 original){
+vec3 unpackViewport(uint c){return vec3(uvec3(c,c>>10,c>>20)&1023u)/1023.;}
+vec3 viewportColor(int tensor,vec2 local){
+ int slot=viewportSlot(tensor);
+ if(slot<0||slot>=int(s[VP_SLOTS]))return vec3(.05,.08,.12);
+ ivec2 size=viewportSize(slot);
+ if(min(size.x,size.y)<1)return vec3(.05,.08,.12);
+ vec2 xy=clamp(viewportUV(tensor,local)*vec2(size)-.5,vec2(0),vec2(max(size-1,ivec2(0))));
+ ivec2 a=ivec2(floor(xy)),b=min(a+1,size-1);vec2 t=fract(xy);
+ int off=slot*VP_STRIDE;
+ vec3 aa=unpackViewport(vpPixel[off+a.y*VP_SIDE+a.x]);
+ vec3 ab=unpackViewport(vpPixel[off+a.y*VP_SIDE+b.x]);
+ vec3 ba=unpackViewport(vpPixel[off+b.y*VP_SIDE+a.x]);
+ vec3 bb=unpackViewport(vpPixel[off+b.y*VP_SIDE+b.x]);
+ vec3 lin=mix(mix(aa,ab,t.x),mix(ba,bb,t.x),t.y);
+ return mix(lin*12.92,1.055*pow(lin,vec3(1./2.4))-.055,step(vec3(.0031308),lin));
+}
+vec3 drawTensor(int i,Intersection sampleHit,vec3 c,vec3 a,vec3 b,vec4 label,vec3 original,vec2 px,int lens){
  int kind=int(lane(i,2,0));
  vec2 uv=sampleHit.uv;float d=sampleHit.distance;
  float o=lane(i,2,1)*glassRead(solvedAt(i)+22);
@@ -76,11 +100,16 @@ vec3 drawTensor(int i,Intersection sampleHit,vec3 c,vec3 a,vec3 b,vec4 label,vec
  if(kind==MAT_CLEAR)base=mix(c,tint,tintAmount);
  if(kind>=MAT_ACRYLIC&&kind<=MAT_HOLOGRAM)
   base=materialSurface(kind,c,uv,d,tint,tintAmount,lane(i,7,7),weight);
+ if(kind==VP_MATERIAL){
+  base=viewportColor(i,uv);
+  base=mix(base,vec3(.68,.83,1.),(aa(d)-aa(d+1.7))*.53);
+ }
  int fieldId=int(lane(i,2,6));
  float fieldMix=lane(i,2,7);
  int colorData=58880+(fieldId-1)*72;
  if(fieldId>0&&fieldId<=32)
   base=mix(base,sampleField(colorData,i,uv),fieldMix);
+ if(lens>=0&&kind!=VP_MATERIAL)base=applyUILighting(i,base,sampleHit,px,lens);
  base=mix(base,a,.45*label.y);
  if(kind==7||kind>=MAT_CLEAR||(fieldId>0&&fieldId<=32&&s[colorData+6]!=0u)){
   float light=fieldLuminance(clamp(mix(original,base,o*aa(d)),0.,1.));
@@ -93,7 +122,7 @@ vec3 drawTensor(int i,Intersection sampleHit,vec3 c,vec3 a,vec3 b,vec4 label,vec
 }
 
 vec3 drawTensor(int i,Intersection sampleHit,vec3 c,vec3 a,vec3 b,vec4 label){
- return drawTensor(i,sampleHit,c,a,b,label,c);
+ return drawTensor(i,sampleHit,c,a,b,label,c,vec2(0),-1);
 }
 
 // A bounded second scene query at a displaced point. Only surfaces behind
@@ -116,16 +145,21 @@ vec3 sceneThrough(int glass,vec2 px,int view,vec3 a,vec3 b,vec3 root){
  int nearId=-1,farId=-1;
  Intersection front=Intersection(MISS,vec2(0),0),back=front;
  vec4 ink=vec4(0),under=vec4(0);
- for(int j=0;j<countTensors();++j){
-  if(j==glass||lane(j,2,1)<=.005)continue;
-  Intersection h=visibleSurface(j,px,view,world,hud);
-  if(h.depth==MISS||h.distance>1.||!precedes(cap,glass,h.depth,j))continue;
-  vec4 glyphs=caption(j,h.uv);
-  if(lane(j,2,0)==3.&&glyphs.x<.003)continue;
-  if(documentLine(j)&&dot(glyphs,vec4(1))<.003)continue;
-  if(precedes(h.depth,j,front.depth,nearId)){
-   back=front;farId=nearId;under=ink;front=h;nearId=j;ink=glyphs;
-  }else if(precedes(h.depth,j,back.depth,farId)){back=h;farId=j;under=glyphs;}
+ int tile=candidateTile(px);
+ for(int word=0;word<4;word++){
+  uint mask=s[tile+word];
+  while(mask!=0u){
+   int j=word*32+findLSB(mask);mask&=mask-1u;
+   if(j==glass)continue;
+   Intersection h=visibleSurface(j,px,view,world,hud);
+   if(h.depth==MISS||h.distance>1.||!precedes(cap,glass,h.depth,j))continue;
+   vec4 glyphs=caption(j,h.uv);
+   if(lane(j,2,0)==3.&&glyphs.x<.003)continue;
+   if(documentLine(j)&&dot(glyphs,vec4(1))<.003)continue;
+   if(precedes(h.depth,j,front.depth,nearId)){
+    back=front;farId=nearId;under=ink;front=h;nearId=j;ink=glyphs;
+   }else if(precedes(h.depth,j,back.depth,farId)){back=h;farId=j;under=glyphs;}
+  }
  }
  [[dont_unroll]] for(int layer=0;layer<2;layer++){
   int id=layer==0?farId:nearId;
@@ -142,7 +176,7 @@ float lensSdf(int i,vec2 q,vec2 size,float radius){
 vec3 drawLayer(int i,Intersection h,vec3 behind,vec3 a,vec3 b,vec3 root,vec4 ink,vec2 px,int lens){
  int kind=int(lane(i,2,0));
  if(kind!=MAT_CLEAR&&kind!=MAT_ACRYLIC&&kind!=MAT_LIQUID)
-  return drawTensor(i,h,behind,a,b,ink);
+  return drawTensor(i,h,behind,a,b,ink,behind,px,lens);
  int at=solvedAt(i),view=isPinned(i)?2:lens;
  vec2 size=vec2(glassRead(at+3),glassRead(at+4));
  float radius=glassRead(at+5),detail=lane(i,7,7);
@@ -150,7 +184,7 @@ vec3 drawLayer(int i,Intersection h,vec3 behind,vec3 a,vec3 b,vec3 root,vec4 ink
  float depth=-h.distance,bevel=clamp(min(size.x,size.y)*.53,3.,26.);
  vec2 q=h.uv,screenNormal=vec2(0);
  float edge=1.-smoothstep(0.,bevel,depth);
- if(h.distance>1.||(kind==MAT_CLEAR&&!volume&&depth>bevel))return drawTensor(i,h,behind,a,b,ink);
+ if(h.distance>1.||(kind==MAT_CLEAR&&!volume&&depth>bevel))return drawTensor(i,h,behind,a,b,ink,behind,px,lens);
  Ray ray=rayAtPixel(px,view);
  vec3 dx=rayAtPixel(px+vec2(1,0),view).origin-ray.origin;
  vec3 dy=rayAtPixel(px+vec2(0,1),view).origin-ray.origin;
@@ -190,7 +224,7 @@ vec3 drawLayer(int i,Intersection h,vec3 behind,vec3 a,vec3 b,vec3 root,vec4 ink
   vec3 normal=fields(at+6)*n.x+fields(at+9)*n.y;
   screenNormal=vec2(dot(dx,normal),dot(dy,normal));
   float len=length(screenNormal);
-  if(len<.0001)return drawTensor(i,h,behind,a,b,ink);
+  if(len<.0001)return drawTensor(i,h,behind,a,b,ink,behind,px,lens);
   screenNormal/=len;
   shifted-=screenNormal*min(21.,bevel*.72*pixelsPerUnit)*edge;
   mirrored+=screenNormal*min(28.,bevel*1.16*pixelsPerUnit)*edge;
@@ -215,7 +249,7 @@ vec3 drawLayer(int i,Intersection h,vec3 behind,vec3 a,vec3 b,vec3 root,vec4 ink
   }else if(k==0)transmission=sampleColor;else mirror=sampleColor;
  }
  if(kind!=MAT_CLEAR)
-  return drawTensor(i,h,transmission,a,b,ink,behind);
+  return drawTensor(i,h,transmission,a,b,ink,behind,px,lens);
  vec2 lightUV=materialLight();
  if(volume){
   vec3 softbox=normalize(vec3(lightUV*.75,.55));
@@ -228,7 +262,7 @@ vec3 drawLayer(int i,Intersection h,vec3 behind,vec3 a,vec3 b,vec3 root,vec4 ink
   vec3 optical=mix(through,mirror,clamp(orbFresnel+.13,0.,.94));
   optical+=vec3(.62,.85,1.)*(.68*key+streak)+vec3(.12,.45,.87)*blueRim;
   optical+=vec3(.32,.11,.38)*pow(orbFresnel,.67)*smoothstep(-.2,.9,orbReflection.y);
-  return drawTensor(i,h,optical,a,b,ink,behind);
+  return drawTensor(i,h,optical,a,b,ink,behind,px,lens);
  }
  float grazing=pow(edge,3.);
  float key=pow(max(0.,dot(screenNormal,lightUV)),7.);
@@ -239,7 +273,7 @@ vec3 drawLayer(int i,Intersection h,vec3 behind,vec3 a,vec3 b,vec3 root,vec4 ink
  float rim=exp(-abs(depth-1.15)*.88)*edge;
  optical=mix(optical,vec3(1.,.982,.947),rim*(.13+.70*key+.39*bounce));
  vec3 c=mix(behind,optical,coverage);
- return drawTensor(i,h,c,a,b,ink);
+ return drawTensor(i,h,c,a,b,ink,c,px,lens);
 }
 
 void main(){
@@ -251,16 +285,20 @@ void main(){
  Ray ray=rayAtPixel(px,lens),hud=rayAtPixel(px,2);
  int idx=-1,prior=-1;Intersection best=Intersection(MISS,vec2(0),0),prev=best;
  vec4 ink=vec4(0),underInk=vec4(0);
- for(int i=0;i<countTensors();i++){
-  if(lane(i,2,1)<=.005)continue;
-  Intersection h=visibleSurface(i,px,lens,ray,hud);
-  if(h.depth==MISS||h.distance>1.)continue;
-  vec4 glyphs=caption(i,h.uv);
-  if(lane(i,2,0)==3.&&glyphs.x<.003)continue;
-  if(documentLine(i)&&dot(glyphs,vec4(1))<.003)continue;
-  if(nearer(h.depth,best.depth)){
-   prev=best;prior=idx;underInk=ink;best=h;idx=i;ink=glyphs;
-  }else if(nearer(h.depth,prev.depth)){prev=h;prior=i;underInk=glyphs;}
+ int tile=candidateTile(px);
+ for(int word=0;word<4;word++){
+  uint mask=s[tile+word];
+  while(mask!=0u){
+   int i=word*32+findLSB(mask);mask&=mask-1u;
+   Intersection h=visibleSurface(i,px,lens,ray,hud);
+   if(h.depth==MISS||h.distance>1.)continue;
+   vec4 glyphs=caption(i,h.uv);
+   if(lane(i,2,0)==3.&&glyphs.x<.003)continue;
+   if(documentLine(i)&&dot(glyphs,vec4(1))<.003)continue;
+   if(nearer(h.depth,best.depth)){
+    prev=best;prior=idx;underInk=ink;best=h;idx=i;ink=glyphs;
+   }else if(nearer(h.depth,prev.depth)){prev=h;prior=i;underInk=glyphs;}
+  }
  }
  bool divided=false;
  [[dont_unroll]] for(int layer=0;layer<3;layer++){
@@ -274,5 +312,5 @@ void main(){
   if(id>=0)c=drawLayer(id,h,c,a,b,root,layer==0?underInk:ink,px,lens);
  }
  if(s[423]==0u)c=glassSwatches(c,scenePoint(px),WEIGHTS);
- result=vec4(glassDisplayColor(c),1);
+ result=vec4(glassOutputColor(c),1);
 }

@@ -1,5 +1,9 @@
 #include <SpatialUI/Animation/IllustratedFilm.hpp>
 #include <GLFW/glfw3.h>
+// The Windows SDK's OpenGL 1.1 header does not declare this OpenGL 1.2 enum.
+#ifndef GL_BGRA
+#define GL_BGRA 0x80E1
+#endif
 #include <cairo.h>
 #include <librsvg/rsvg.h>
 #include <algorithm>
