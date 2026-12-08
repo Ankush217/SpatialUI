@@ -33,7 +33,7 @@ while (!win.closed()) {
 }
 ```
 
-The public element is one contiguous row-major `float32[8,8]`. The scene is a bounded stack of these tensors, each with a stable 1-based index. Text is an asset referenced by an exact integer-valued cell, not a retained label object. `Window::write` replaces the addressed tensor. There is no parallel widget-side geometry. The number of tensors and text resources are fixed when creating the window; authored values can change at runtime.
+The public element is one contiguous row-major `float32[8,8]`. The scene is a bounded stack of these tensors, each with a stable 1-based index. Text is an asset referenced by an exact integer-valued cell, not a retained label object. `Window::write` replaces the addressed tensor. There is no parallel widget-side geometry. The window also supports live tensor and caption creation and retirement, without changing retained element IDs. See [Live UI](live-ui.md).
 
 | Row | Columns in order |
 | --- | --- |
@@ -46,7 +46,7 @@ The public element is one contiguous row-major `float32[8,8]`. The scene is a bo
 | Content | Caption resource ID (0 means none), font size, alignment. |
 | Semantics | Group ID, tag bitmask, role. Unused lanes reserved. |
 
-World X starts at the left and Y starts at the top in the camera's unrotated 860×720 reference view. Z approaches the viewer, and the camera is orthographic; orbiting changes where a depth plane projects. The current depth clip interval is ±1,600 view units. Positive dimensions and finite authored values are checked. The resolver allows up to 64 elements and 64 printable-ASCII captions of 39 bytes.
+World X starts at the left and Y starts at the top in the camera's unrotated 860×720 reference view. Z approaches the viewer, and the camera is orthographic; orbiting changes where a depth plane projects. The current depth clip interval is ±1,600 view units. Positive dimensions and finite authored values are checked. The resolver allows up to 128 simultaneous elements and 128 UTF-8 captions of at most 384 bytes.
 
 ## One geometry path
 
@@ -60,11 +60,11 @@ The tensor regression runs the real Vulkan path and reads back frame pixels as w
 
 ## Workflow API (0.6)
 
-For named cells use `set(e, field::x, 405)` and `get(e, field::group)`. `Recipes.hpp` provides lightweight panel, label, button, slider and ASCII editable-field authoring. A slider handle contains tensor IDs, not a widget instance. `query` filters authored semantics such as group, role, all/any tag bits, and enabled state. `mutate` transforms its results; `apply` validates every edit, rejects duplicate IDs, and publishes the new scene through one fenced buffer upload. These operations run on the UI thread; the GPU resolves and consumes the resulting scene in the next draw/pick pair.
+For named cells use `set(e, field::x, 405)` and `get(e, field::group)`. `Recipes.hpp` provides lightweight panel, label, button, slider and editable-field authoring. A slider handle contains tensor IDs, not a widget instance. `query` filters authored semantics such as group, role, all/any tag bits, and enabled state. `mutate` transforms its results; `apply` validates every edit, rejects duplicate IDs, and publishes the new scene through one fenced buffer upload. These operations run on the UI thread; the GPU resolves and consumes the resulting scene in the next draw/pick pair.
 
 `arrangeDepth(query, map, response)` changes a dedicated Z offset without rewriting the original pose. Each map row supplies an application-defined group key and offset. Missing groups map to zero; an empty map collapses the selection. A separate response eases the arrangement and reduced-motion snaps it. `select`, `focused`, and `editing` are keyed by stable ID, not position or depth. Use `retainFocus` on toolbar buttons if they should act without pulling focus from an edited tensor.
 
-`pointer()` supplies captured drag deltas in world coordinates and a local horizontal track ratio. A drag release does not emit an extra click. `beginEdit` switches the window to ASCII editing for that tensor's unique caption resource; Enter commits, Escape cancels, and Backspace edits. The draft is rendered in that tensor and remains active after a group moves. Fallback fonts, caret/range selection, IME, and accessibility are future roadmap work. Use an isolated UI thread; these calls do not imply concurrent edit transactions across threads.
+`pointer()` supplies captured drag deltas in world coordinates and a local horizontal track ratio. A drag release does not emit an extra click. `beginEdit` switches the window to single-line text editing for that tensor's unique caption resource; Enter commits, Escape cancels, and Backspace edits. The draft is rendered in that tensor and remains active after a group moves. See [Studio](studio.md) for shaping, caret/range selection, the optional AT-SPI bridge and platform-specific IME support. Use an isolated UI thread; these calls do not imply concurrent edit transactions across threads.
 
 ## 0.7 extensions
 

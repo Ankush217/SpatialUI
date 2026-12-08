@@ -3,6 +3,7 @@
 #include "ViewportData.hpp"
 #include "Ime.hpp"
 #include "SpatialUI/Tensor/Replay.hpp"
+#include "SpatialUI/Tensor/Document.hpp"
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 #include <algorithm>
@@ -14,7 +15,12 @@
 namespace spatialui::tensor {
 namespace {
 constexpr std::size_t control=400, pickDiagnosticsBase=432, input=512, computed=8704, atlas=16384, choreography=12800, colorBase=58880, colorStride=72, pathBase=61184, pathStride=324;
-constexpr std::size_t lightBlock=13248;
+constexpr std::size_t lightBlock=13248, viewportPick=13232, structuralWords=13296;
+constexpr uint32_t maxExactId=16777215;
+Id slotOf(std::span<const Id> ids,Id id){
+ auto it=std::lower_bound(ids.begin(),ids.end(),id);
+ return it!=ids.end()&&*it==id?Id(it-ids.begin()+1):0;
+}
 static_assert(pathBase+vector::maxPaths*pathStride<=65536);
 uint32_t bits(float f){return std::bit_cast<uint32_t>(f);}
 float real(uint32_t x){return std::bit_cast<float>(x);}
@@ -80,9 +86,11 @@ void Scene::validate(const Element& a)const{
  if(G(3)==float(Shape::vectorPath)&&(!whole(T(6),1,float(paths_.size()))||T(7)<0||T(7)>1))throw std::invalid_argument("Invalid vector resource or morph");
  if(((G(4)!=0||G(6)!=0)&&(G(4)>=G(6)||G(4)<-5000||G(6)>5000))||
     ((G(5)!=0||G(7)!=0)&&(G(5)>=G(7)||G(5)<-5000||G(7)>5000)))throw std::invalid_argument("Invalid clip lanes");
- if(!whole(M(0),0,float(Material::woodLight))||M(1)<0||M(1)>1)throw std::invalid_argument("Invalid tensor material");
+ if(!whole(M(0),0,float(Material::image))||M(1)<0||M(1)>1)throw std::invalid_argument("Invalid tensor material");
  if(M(0)==float(Material::viewport3D)&&(!whole(T(6),1,float(viewports_.size()))||G(3)!=float(Shape::rounded)))
   throw std::invalid_argument("Viewport3D requires a rounded panel and valid viewport resource");
+ if(M(0)==float(Material::image)&&((!whole(T(6),1,float(maxExactId))||!slotOf(imageIds_,image::Id(T(6))))||!whole(T(7),0,2)||G(3)>float(Shape::ellipse)))
+  throw std::invalid_argument("Image tensors require a rounded or elliptical shape, valid source, and valid fit");
  if(get(a,field::materialDetail)<0||get(a,field::materialDetail)>1)throw std::invalid_argument("Invalid material detail");
  for(int i=2;i<6;i++)if(M(i)<0||M(i)>1)throw std::invalid_argument("Invalid material tint");
  if(!whole(M(6),0,float(colors_.size()))||M(7)<0||M(7)>1||((M(6)==0)!=(M(7)==0)))throw std::invalid_argument("Invalid color field or mix");
@@ -98,13 +106,13 @@ void Scene::validate(const Element& a)const{
  if(get(a,field::minZoom)<0||get(a,field::maxZoom)<0||get(a,field::maxZoom)>3||
     get(a,field::minZoom)>3||(get(a,field::maxZoom)>0&&get(a,field::minZoom)>get(a,field::maxZoom)))
   throw std::invalid_argument("Invalid semantic zoom interval");
- if(!whole(L(6),0,float(maxElements))||!whole(L(7),0,4)||!whole(C(3),0,63)||!whole(C(4),0,16)||!whole(get(a,field::rows),0,16))
+ if(!whole(L(6),0,float(maxExactId))||!whole(L(7),0,4)||!whole(C(3),0,63)||!whole(C(4),0,16)||!whole(get(a,field::rows),0,16))
   throw std::invalid_argument("Invalid layout reference");
  for(float x:{C(5),C(6),C(7)})if(x<0||x>500)throw std::invalid_argument("Invalid layout spacing");
  if(A(6)<0||A(6)>2||A(7)<0||A(7)>2)throw std::invalid_argument("Invalid fit fractions");
- if(!whole(C(0),0,float(text_.size()))||C(1)<4||C(1)>160||!whole(C(2),0,2))throw std::invalid_argument("Invalid tensor content");
+ if((!whole(C(0),0,float(maxExactId))||(C(0)>0&&std::ranges::find(textIds_,Text(C(0)))==textIds_.end()))||C(1)<4||C(1)>160||!whole(C(2),0,2))throw std::invalid_argument("Invalid tensor content");
 }
-void Scene::validateGraph(std::span<const Element> elements){
+void Scene::validateGraph(std::span<const Element> elements,std::span<const Id> ids){
  const auto entry=[&](std::size_t index){return Id(get(elements[index],field::parent));};
  std::array<bool,viewport::maxViewports> bound{};
  for(std::size_t i=0;i<elements.size();i++){
@@ -121,15 +129,19 @@ void Scene::validateGraph(std::span<const Element> elements){
     (layout==Layout::row&&rows!=1)||(layout==Layout::column&&cols!=1))throw std::invalid_argument("Slot outside its layout grid");
   }
   for(unsigned depth=0;id!=0;depth++){
-   if(id>elements.size()||id==i+1||depth>=8)throw std::invalid_argument("Cyclic, invalid, or too-deep constraint graph");
-   if(get(element,field::pinned)!=get(elements[id-1],field::pinned))throw std::invalid_argument("Layout cannot cross world and pinned spaces");
-   id=entry(id-1);
+   const auto slot=slotOf(ids,id);
+   if(!slot||slot==i+1||depth>=8)throw std::invalid_argument("Cyclic, invalid, or too-deep constraint graph");
+   if(get(element,field::pinned)!=get(elements[slot-1],field::pinned))throw std::invalid_argument("Layout cannot cross world and pinned spaces");
+   id=entry(slot-1);
   }
  }
 }
 Id Scene::add(const Element& a){
  validate(a);if(tensors_.size()>=maxElements)throw std::length_error("Scene tensor capacity exceeded");
- tensors_.push_back(a);return Id(tensors_.size());
+ if(nextId_>maxExactId)throw std::length_error("Tensor identity space exhausted");
+ tensors_.push_back(a);
+ try{ids_.push_back(nextId_);}catch(...){tensors_.pop_back();throw;}
+ return nextId_++;
 }
 LightId Scene::addLight(Light l){
  validateLight(l);
@@ -138,21 +150,67 @@ LightId Scene::addLight(Light l){
  return LightId(lights_.size());
 }
 static void validCaption(std::string_view t){validUtf8(t);}
-Text Scene::text(std::string_view t){
- validCaption(t);if(text_.size()>=maxText)throw std::length_error("Tensor text resource limit exceeded");
- text_.emplace_back(t);return Text(text_.size());
+Text Scene::text(std::string_view value){
+ validCaption(value);
+ if(nextText_>maxExactId)throw std::length_error("Caption identity space exhausted");
+ auto hole=std::ranges::find(textIds_,0u);
+ if(hole!=textIds_.end()){
+  text_[std::size_t(hole-textIds_.begin())]=value;
+  *hole=nextText_;
+ }else{
+  if(text_.size()>=maxText)throw std::length_error("Tensor text resource limit exceeded");
+  text_.emplace_back(value);
+  try{textIds_.push_back(nextText_);}catch(...){text_.pop_back();throw;}
+ }
+ return nextText_++;
+}
+std::size_t Scene::textSlot(Text id)const{
+ const auto it=std::ranges::find(textIds_,id);
+ if(!id||it==textIds_.end())throw std::out_of_range("Tensor text ID");
+ return std::size_t(it-textIds_.begin());
 }
 const Element& Scene::authored(Id id)const{
- if(!id||id>tensors_.size())throw std::out_of_range("Tensor ID");
- return tensors_[id-1];
+ const auto slot=slotOf(ids_,id);
+ if(!slot)throw std::out_of_range("Tensor ID");
+ return tensors_[slot-1];
 }
-std::string_view Scene::caption(Text id)const{
- if(!id||id>text_.size())throw std::out_of_range("Tensor text ID");
- return text_[id-1];
-}
+std::string_view Scene::caption(Text id)const{return text_[textSlot(id)];}
 void Scene::setCaption(Text id,std::string_view value){
- (void)caption(id);validCaption(value);
- text_[id-1]=value;
+ const auto slot=textSlot(id);validCaption(value);text_[slot]=value;
+}
+image::Id Scene::image(image::Pixels pixels){
+ if(nextImage_>maxExactId)throw std::length_error("Image identity space exhausted");
+ auto next=images_;next.push_back(std::move(pixels));(void)image::pack(next);
+ imageIds_.push_back(nextImage_);images_.swap(next);return nextImage_++;
+}
+image::Id Window::addImage(image::Pixels pixels){
+ if(tape_)throw std::logic_error("Live image assets are not recorded by Tape");
+ if(scene_.nextImage_>maxExactId)throw std::length_error("Image identity space exhausted");
+ auto next=scene_.images_;next.push_back(std::move(pixels));
+ auto ids=scene_.imageIds_;ids.push_back(scene_.nextImage_);
+ runtime_.imageData(image::pack(next));scene_.images_.swap(next);scene_.imageIds_.swap(ids);
+ return scene_.nextImage_++;
+}
+void Window::setImage(image::Id id,image::Pixels pixels){
+ if(tape_)throw std::logic_error("Live image assets are not recorded by Tape");
+ const auto slot=slotOf(scene_.imageIds_,id);
+ if(!slot)throw std::out_of_range("Tensor image ID");
+ auto next=scene_.images_;next[slot-1]=std::move(pixels);
+ runtime_.imageData(image::pack(next));scene_.images_.swap(next);
+}
+bool Window::releaseImage(image::Id id){
+ if(tape_)return false;
+ const auto slot=slotOf(scene_.imageIds_,id);
+ if(!slot)throw std::out_of_range("Tensor image ID");
+ if(std::ranges::any_of(scene_.tensors_,[&](const Element& e){
+  return get(e,field::material)==float(Material::image)&&image::Id(get(e,field::image))==id;
+ }))return false;
+ auto next=scene_.images_;
+ next.erase(next.begin()+slot-1);
+ runtime_.imageData(image::pack(next));
+ scene_.images_.swap(next);scene_.imageIds_.erase(scene_.imageIds_.begin()+slot-1);
+ sendAll(scene_.tensors_);
+ return true;
 }
 vector::PathId Scene::vectorPath(const vector::Path& p){return vectorMorph(p,p);}
 vector::PathId Scene::vectorMorph(const vector::Path& from,const vector::Path& to){
@@ -224,7 +282,7 @@ viewport::Extent Window::viewportExtent(viewport::Id id){
 std::optional<viewport::Hit> Window::viewportHit(){
  const auto s=runtime_.state();
  if(!s[13232])return {};
- return viewport::Hit{s[13232],s[13233],s[13234],{real(s[13235]),real(s[13236]),real(s[13237])},real(s[13238])};
+ return viewport::Hit{idAt(s[13232]),s[13233],s[13234],{real(s[13235]),real(s[13236]),real(s[13237])},real(s[13238])};
 }
 color::FieldId Scene::colorField(const color::Field& field){
  color::validate(field);
@@ -253,12 +311,12 @@ std::vector<Id> Scene::query(const Query& q)const{
   if(q.role&&uint32_t(get(e,field::role))!=uint32_t(*q.role))continue;
   if((tags&q.tagsAll)!=q.tagsAll||(q.tagsAny&&!(tags&q.tagsAny)))continue;
   if(q.enabled&&((get(e,field::enabled)>0)!=*q.enabled))continue;
-  result.push_back(Id(i+1));
+  result.push_back(ids_[i]);
  }
  return result;
 }
 Window::Window(glass::Config config,Scene scene):scene_(std::move(scene)),runtime_(tensorConfig(config)),text_(std::make_unique<TextEngine>(runtime_,config.assets)){
- Scene::validateGraph(scene_.tensors_);
+ Scene::validateGraph(scene_.tensors_,scene_.ids_);
  validCamera(scene_.options_.camera);
  if(scene_.options_.theme>3)throw std::invalid_argument("Invalid tensor theme");
  auto q=scene_.options_.camera;
@@ -267,7 +325,7 @@ Window::Window(glass::Config config,Scene scene):scene_(std::move(scene)),runtim
  const uint32_t selector=scene_.options_.showThemeSelector?0:1;runtime_.update(423,{&selector,1});
  setViews(Views{scene_.options_.camera});setFocusShelf({});
  for(color::FieldId id=1;id<=scene_.colors_.size();++id)setColorField(id,scene_.colors_[id-1]);
- for(Text id=1;id<=scene_.text_.size();++id)sendCaption(id,scene_.text_[id-1]);
+ for(std::size_t i=0;i<scene_.text_.size();++i)if(scene_.textIds_[i])sendCaption(scene_.textIds_[i],scene_.text_[i]);
  for(std::size_t i=0;i<scene_.paths_.size();++i){
   const auto& path=scene_.paths_[i];
   std::array<uint32_t,pathStride> words{};
@@ -285,6 +343,7 @@ Window::Window(glass::Config config,Scene scene):scene_(std::move(scene)),runtim
   const auto count=uint32_t(scene_.viewports_.size());
   runtime_.update(13216,{&count,1});
  }
+ if(!scene_.images_.empty())runtime_.imageData(image::pack(scene_.images_));
  sendAll(scene_.tensors_);
  validateRayPolicy(scene_.options_.rayTracing);
  uploadLighting();
@@ -319,11 +378,29 @@ bool Window::rayTracingActive()const noexcept{
 void Window::setRayTracing(RayTracing p){validateRayPolicy(p);scene_.options_.rayTracing=p;uploadLighting();}
 void Window::setSceneRayTracing(bool on){scene_.options_.sceneRayTracing=on;uploadLighting();}
 Window::~Window()=default;
-Id Window::checkId(Id id)const{if(id==0||id>scene_.tensors_.size())throw std::out_of_range("Tensor ID");return id;}
-const Element& Window::authored(Id id)const{return scene_.tensors_[checkId(id)-1];}
+Id Window::idAt(Id slot)const noexcept{
+ return slot&&slot<=scene_.ids_.size()?scene_.ids_[slot-1]:0;
+}
+bool Window::contains(Id id)const noexcept{return slotOf(scene_.ids_,id)!=0;}
+Id Window::checkId(Id id)const{
+ const auto slot=slotOf(scene_.ids_,id);
+ if(!slot)throw std::out_of_range("Tensor ID is not live");
+ return slot;
+}
+const Element& Window::authored(Id id)const{return scene_.authored(id);}
+void Window::encode(std::span<const Element> all,std::span<const Id> ids,std::span<uint32_t> to)const{
+ for(std::size_t i=0;i<all.size();i++){
+  auto e=all[i];
+  if(auto parent=Id(get(e,field::parent)))set(e,field::parent,float(slotOf(ids,parent)));
+  if(auto caption=Text(get(e,field::caption)))set(e,field::caption,float(scene_.textSlot(caption)+1));
+  if(get(e,field::material)==float(Material::image))
+   set(e,field::image,float(slotOf(scene_.imageIds_,image::Id(get(e,field::image)))));
+  std::transform(e.data().begin(),e.data().end(),to.begin()+i*64,bits);
+ }
+}
 void Window::sendAll(std::span<const Element> all){
  std::vector<uint32_t> words(all.size()*64);
- for(std::size_t i=0;i<all.size();i++)std::transform(all[i].data().begin(),all[i].data().end(),words.begin()+i*64,bits);
+ encode(all,scene_.ids_,words);
  runtime_.update(input,words);
 }
 void Window::write(Id id,const Element& a){
@@ -341,11 +418,96 @@ void Window::apply(std::span<const Edit> edits){
    throw std::invalid_argument("Cannot detach an actively edited caption");
   next[i]=e.value;
  }
- // Single host upload, after a GPU fence, before the next solve dispatch.
- Scene::validateGraph(next);
+ Scene::validateGraph(next,scene_.ids_);
  sendAll(next);
  scene_.tensors_.swap(next);
  if(tape_)tape_->append(std::vector<Edit>(edits.begin(),edits.end()));
+}
+Id Window::add(const Element& value){return transact({{},{},{value}}).front();}
+void Window::remove(Id id){(void)transact({{},{id},{}});}
+std::vector<Id> Window::transact(const SceneChanges& changes){
+ if(changes.remove.empty()&&changes.add.empty()){apply(changes.edits);return {};}
+ auto next=scene_.tensors_;
+ std::array<bool,Scene::maxElements> touched{},removed{};
+ for(auto id:changes.remove){
+  const auto i=checkId(id)-1;
+  if(touched[i])throw std::invalid_argument("Duplicate removal");
+  if(document_&&document_->ownsRow(id))throw std::invalid_argument("Cannot remove a row from the active document view");
+  touched[i]=removed[i]=true;
+ }
+ if(changes.add.size()>Scene::maxElements-next.size()+changes.remove.size())
+  throw std::length_error("Scene tensor capacity exceeded");
+ if(changes.add.size()>maxExactId+1u-scene_.nextId_)throw std::length_error("Tensor identity space exhausted");
+ for(const auto& e:changes.edits){
+  const auto i=checkId(e.id)-1;
+  if(touched[i])throw std::invalid_argument("Duplicate edit or edit of removed tensor");
+  touched[i]=true;scene_.validate(e.value);
+  if(draft_&&e.id==draft_->id&&Text(get(e.value,field::caption))!=draft_->resource)
+   throw std::invalid_argument("Cannot detach an actively edited caption");
+  if(document_&&document_->ownsRow(e.id)&&get(e.value,field::caption)!=get(next[i],field::caption))
+   throw std::invalid_argument("Cannot detach the caption of an active document row");
+  next[i]=e.value;
+ }
+ std::vector<Element> final;
+ std::vector<Id> ids,added;
+ final.reserve(next.size()-changes.remove.size()+changes.add.size());ids.reserve(final.capacity());added.reserve(changes.add.size());
+ std::array<Id,Scene::maxElements+1> relink{};
+ for(std::size_t i=0;i<next.size();++i)if(!removed[i]){
+  final.push_back(next[i]);ids.push_back(scene_.ids_[i]);relink[i+1]=Id(ids.size());
+ }
+ auto nextId=scene_.nextId_;
+ for(const auto& e:changes.add){scene_.validate(e);final.push_back(e);ids.push_back(nextId);added.push_back(nextId++);}
+ Scene::validateGraph(final,ids);
+ // Snapshot once after the previous GPU frame. Move retained motion records and
+ // every transient slot reference with its owner; new rows have zero history.
+ std::vector<uint32_t> words(structuralWords);
+ if(draft_&&!slotOf(ids,draft_->id))finishEdit(false);
+ const auto state=runtime_.state();
+ std::copy_n(state.begin(),words.size(),words.begin());
+ words[control]=uint32_t(ids.size());
+ std::fill(words.begin()+input,words.begin()+choreography+2*Scene::maxElements,0u);
+ encode(final,ids,std::span(words).subspan(input));
+ for(std::size_t old=1;old<=next.size();++old)if(auto target=relink[old]){
+  std::copy_n(state.begin()+computed+(old-1)*32,32,words.begin()+computed+(target-1)*32);
+  for(auto base:{choreography,choreography+Scene::maxElements})words[base+target-1]=state[base+old-1];
+ }
+ auto mapSlot=[&](Id slot){return slot<=Scene::maxElements?relink[slot]:0u;};
+ for(auto offset:{4u,6u,8u,25u,26u,35u,36u,406u,407u,uint32_t(pickDiagnosticsBase),uint32_t(viewportPick)})
+  words[offset]=mapSlot(state[offset]);
+ if(!words[8])words[7]=0;
+ if(!words[pickDiagnosticsBase]&&words[pickDiagnosticsBase+3]!=uint32_t(PickReason::themeSelector)){
+  words[pickDiagnosticsBase+1]=0;words[pickDiagnosticsBase+3]=uint32_t(PickReason::miss);words[pickDiagnosticsBase+4]=0;
+ }
+ if(state[5]<=Scene::maxElements){
+  words[5]=mapSlot(state[5]);
+  if(state[5]&&!words[5]){
+   words[22]=words[23]=words[24]=words[25]=words[26]=words[27]=words[53]=words[70]=0;
+  }
+ }
+ if(state[6]&&!words[6]&&!ids.empty()){
+  const auto old=idAt(state[6]);
+  const auto at=std::lower_bound(ids.begin(),ids.end(),old)-ids.begin();
+  for(std::size_t i=0;i<ids.size();++i){
+   const auto index=(at+i)%ids.size();
+   const auto& e=final[index];
+   if(get(e,field::enabled)&&get(e,field::action)&&get(e,field::opacity)>.005f&&
+      (!words[422]||uint32_t(get(e,field::group))+1==words[422])){
+    words[6]=uint32_t(index+1);break;
+   }
+  }
+ }
+ runtime_.update(0,words);
+ if(selection_&&!slotOf(ids,selection_))selection_=0;
+ if(announcedAction_&&!slotOf(ids,announcedAction_->tensor))announcedAction_.reset();
+ std::erase_if(poses_,[&](const auto& pose){
+  return std::ranges::any_of(pose.fields,[&](const FieldEdit& f){
+   return !slotOf(ids,f.id)||(f.field.row==field::parent.row&&f.field.column==field::parent.column&&
+                             f.value!=0&&!slotOf(ids,Id(f.value)));
+  });
+ });
+ scene_.ids_.swap(ids);scene_.tensors_.swap(final);scene_.nextId_=nextId;
+ if(tape_)tape_->append(changes);
+ return added;
 }
 std::vector<Id> Window::query(const Query& q)const{return scene_.query(q);}
 std::size_t Window::mutate(const Query& q,const std::function<void(Id,Element&)>& edit){
@@ -367,30 +529,47 @@ void Window::arrangeDepth(const Query& q,std::span<const Depth> map,float respon
  });
 }
 void Window::select(Id id){
- if(id)checkId(id);
- runtime_.update(406,{&id,1});selection_=id;
+ const auto slot=id?checkId(id):0;
+ runtime_.update(406,{&slot,1});selection_=id;
  if(tape_)tape_->append(SelectChange{id});
 }
 Id Window::selected()const{return selection_;}
-Id Window::focused(){return runtime_.state()[6];}
+Id Window::focused(){return idAt(runtime_.state()[6]);}
 bool Window::requestFocus(Id id){
  if(!id)return false;
  const auto& e=authored(id);
  if(!get(e,field::enabled)||!get(e,field::action)||get(e,field::opacity)<=.005f)return false;
  const auto modal=runtime_.state()[422];
  if(modal&&uint32_t(get(e,field::group))+1!=modal)return false;
- runtime_.update(6,{&id,1});return true;
+ const auto slot=checkId(id);runtime_.update(6,{&slot,1});return true;
 }
 bool Window::requestAction(Id id){
  if(!requestFocus(id))return false;
  announcedAction_=Action{id,uint32_t(get(authored(id),field::action))};return true;
 }
 PointerState Window::pointer(){
- auto a=runtime_.state();return {a[25],a[26],real(a[22]),real(a[23]),real(a[24]),a[27]!=0,real(a[53])};
+ auto a=runtime_.state();return {idAt(a[25]),idAt(a[26]),real(a[22]),real(a[23]),real(a[24]),a[27]!=0,real(a[53])};
 }
-std::string_view Window::caption(Text id)const{
- if(!id||id>scene_.text_.size())throw std::out_of_range("Tensor caption");
- return scene_.text_[id-1];
+std::string_view Window::caption(Text id)const{return scene_.caption(id);}
+Text Window::addText(std::string_view value){
+ const auto id=scene_.text(value);
+ try{sendCaption(id,caption(id));}
+ catch(...){scene_.textIds_[scene_.textSlot(id)]=0;--scene_.nextText_;throw;}
+ if(tape_)tape_->append(CaptionCreate{id,std::string(caption(id))});
+ return id;
+}
+bool Window::releaseText(Text id){
+ const auto slot=scene_.textSlot(id);
+ if((draft_&&draft_->resource==id)||std::ranges::any_of(scene_.tensors_,[&](const Element& e){return Text(get(e,field::caption))==id;}))
+  return false;
+ scene_.text_[slot].clear();scene_.textIds_[slot]=0;
+ std::erase_if(poses_,[&](const auto& p){
+  return std::ranges::any_of(p.fields,[&](const FieldEdit& f){
+   return f.field.row==field::caption.row&&f.field.column==field::caption.column&&Text(f.value)==id;
+  });
+ });
+ if(tape_)tape_->append(CaptionRelease{id});
+ return true;
 }
 void Window::sendCaption(Text id,std::string_view t){
  auto words=text_->shape(t);
@@ -401,7 +580,7 @@ void Window::sendCaption(Text id,std::string_view t){
    words=text_->shape(shown,int(lo),int(lo),int(lo+draft_->preedit.size()));
   }else words=text_->shape(t,int(draft_->caret),int(draft_->anchor));
  }
- runtime_.update(atlas+(id-1)*328,words);
+ runtime_.update(atlas+scene_.textSlot(id)*328,words);
 }
 void Window::setCaption(Text id,std::string_view t){
  (void)caption(id);validCaption(t);
@@ -411,15 +590,15 @@ void Window::setCaption(Text id,std::string_view t){
   auto clamp=[&](std::size_t p){auto where=std::upper_bound(boundaries.begin(),boundaries.end(),p);return *std::prev(where);};
   draft_->anchor=clamp(draft_->anchor);draft_->caret=clamp(draft_->caret);
  }
- sendCaption(id,next);scene_.text_[id-1]=next;
+ sendCaption(id,next);scene_.text_[scene_.textSlot(id)]=next;
  if(tape_)tape_->append(CaptionChange{id,next});
 }
 void Window::setDocumentLine(Text id,std::string_view content,std::span<const StyledRange> styles,
                              int caret,int anchor,int preeditEnd,bool hideCaret){
  (void)caption(id);
  auto words=text_->shape(content,caret,anchor,preeditEnd,styles,true,hideCaret);
- runtime_.update(atlas+(id-1)*328,words);
- scene_.text_[id-1]=content;
+ runtime_.update(atlas+scene_.textSlot(id)*328,words);
+ scene_.text_[scene_.textSlot(id)]=content;
 }
 void Window::beginEdit(Id id){
  if(document_)document_->blur();
@@ -431,7 +610,8 @@ void Window::beginEdit(Id id){
  if(draft_)finishEdit();
  auto original=std::string(caption(resource));const auto end=original.size();
  draft_=Draft{id,resource,std::move(original),end,end,{}};
- runtime_.update(6,{&id,1});runtime_.update(407,{&id,1});runtime_.setTextEntry(true);
+ const auto slot=checkId(id);
+ runtime_.update(6,{&slot,1});runtime_.update(407,{&slot,1});runtime_.setTextEntry(true);
  if(!ime_)ime_=std::make_unique<Ime>(runtime_);if(ime_)ime_->focus(true);
  refreshDraft();
 }
@@ -591,7 +771,7 @@ void Window::setFocusShelf(std::optional<Shelf> spec){
  recordedWrite(416,words);
 }
 Id Window::takeCycle(){
- if(cycleRead_)return 0;cycleRead_=true;return runtime_.state()[36];
+ if(cycleRead_)return 0;cycleRead_=true;return idAt(runtime_.state()[36]);
 }
 void Window::defineArrangement(std::string_view name,std::span<const FieldEdit> changes){
  if(name.empty()||name.size()>48||changes.empty()||changes.size()>1024)throw std::invalid_argument("Invalid arrangement size");
@@ -604,7 +784,7 @@ void Window::defineArrangement(std::string_view name,std::span<const FieldEdit> 
   if(seen[i]&bit)throw std::invalid_argument("Repeated cell in arrangement");
   seen[i]|=bit;set(proposed[i],q.field,q.value);
  }
- for(auto& e:proposed)scene_.validate(e);Scene::validateGraph(proposed);
+ for(auto& e:proposed)scene_.validate(e);Scene::validateGraph(proposed,scene_.ids_);
  auto it=std::find_if(poses_.begin(),poses_.end(),[&](const auto& x){return x.name==name;});
  Arrangement next{std::string(name),{changes.begin(),changes.end()}};
  if(it==poses_.end()){if(poses_.size()>=24)throw std::length_error("Too many arrangements");poses_.push_back(std::move(next));}
@@ -617,7 +797,7 @@ void Window::playArrangement(std::string_view name,float response){
  std::vector<Edit> edits;
  std::array<int,Scene::maxElements> indices{};indices.fill(-1);
  for(auto q:it->fields){
-  auto& index=indices[q.id-1];
+  auto& index=indices[checkId(q.id)-1];
   if(index<0){index=int(edits.size());edits.push_back({q.id,authored(q.id)});}
   set(edits[std::size_t(index)].value,q.field,q.value);
  }
@@ -635,7 +815,7 @@ void Window::playChoreography(std::string_view name,Choreography timing){
  const auto now=real(runtime_.state()[84]);
  std::array<uint32_t,2*Scene::maxElements> timetable{};int order=0;
  for(auto f:it->fields){
-  auto id=f.id-1;if(timetable[id+Scene::maxElements])continue;
+  auto id=checkId(f.id)-1;if(timetable[id+Scene::maxElements])continue;
   float start=now+float(order++)*timing.stagger;
   timetable[id]=bits(start);timetable[id+Scene::maxElements]=bits(start+timing.duration);
  }
@@ -665,16 +845,17 @@ std::optional<Action> Window::takeAction(){
  if(announcedAction_)return std::exchange(announcedAction_,{});
  if(consumed_)return {};
  consumed_=true;auto d=runtime_.state();if(!d[7])return {};
- return Action{d[8],d[7]};
+ const auto id=idAt(d[8]);if(!id)return {};
+ return Action{id,d[7]};
 }
-Id Window::hovered(){return runtime_.state()[4];}
+Id Window::hovered(){return idAt(runtime_.state()[4]);}
 PickDiagnostics Window::pickDiagnostics(){
  const auto state=runtime_.state();
  const auto p=pickDiagnosticsBase;
- return {state[4],state[p],state[p+1],state[p+2],PickReason(state[p+3]),real(state[p+4])};
+ return {idAt(state[4]),idAt(state[p]),state[p+1],state[p+2],PickReason(state[p+3]),real(state[p+4])};
 }
 WindowDiagnostics Window::diagnostics()const{
- return {frameNumber_,scene_.tensors_.size(),scene_.text_.size(),scene_.colors_.size(),
+ return {frameNumber_,scene_.tensors_.size(),std::size_t(std::ranges::count_if(scene_.textIds_,[](Text t){return t!=0;})),scene_.colors_.size(),
          scene_.paths_.size(),scene_.viewports_.size(),runtime_.diagnostics()};
 }
 Sample Window::solved(Id id){

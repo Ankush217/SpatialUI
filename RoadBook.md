@@ -152,11 +152,15 @@ can wire it to the same event loop with `app.onClick(id, callback)`.
 | Control the frame loop | `app.frame()`, `app.closed()`, and `app.window()` |
 | Use only the low-level layout/render API | Link `SpatialUI::Tensor`; manage assets and frames yourself |
 
-Create controls and resources before the first frame. The convenience
-column is not a scrolling toolkit or a new scene graph. It uses the same
-Tensor limits and the same graphics backend as the rest of SpatialUI.
+You can add controls before or after the first frame. Once the window is open,
+remove them with `app.remove(id)`. The convenience column is not a scrolling
+toolkit or a new scene graph. It uses the same Tensor limits and graphics
+backend as the rest of SpatialUI.
 For large, scrollable datasets or rich text, use the Tensor data and
 document views rather than adding hundreds of simple widgets.
+
+See [Live UI](docs/live-ui.md) for a working live-button program, native PNG/JPEG
+images, and a hover-to-reveal sidebar.
 
 ## 6. Stage and check an app
 

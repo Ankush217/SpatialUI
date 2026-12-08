@@ -16,6 +16,37 @@ layout(std430,set=0,binding=3) readonly buffer ViewportPixels { uint vpPixel[]; 
 #include "tiles.glsl"
 #include "../glass/typography.glsl"
 layout(location=0) out vec4 result;
+layout(std430,set=0,binding=6) readonly buffer TensorImagePixels { uint imagePixel[]; };
+const int MAT_IMAGE=19;
+// Bilinear filter in premultiplied alpha, so invisible pixel RGB cannot
+// bleed into image edges. Color values use the compositor's display space.
+vec4 imageTexel(int p){
+ vec4 c=unpackUnorm4x8(imagePixel[p]);return vec4(c.rgb*c.a,c.a);
+}
+vec4 sampleTensorImage(int tensor,vec2 local){
+ int id=int(lane(tensor,0,6));
+ if(id<1||id>32||id>int(imagePixel[0]))return vec4(0);
+ int head=1+3*(id-1);
+ int words=imagePixel.length();
+ if(head+2>=words)return vec4(0);
+ ivec2 size=ivec2(imagePixel[head],imagePixel[head+1]);
+ int offset=int(imagePixel[head+2]);
+ if(any(lessThan(size,ivec2(1)))||any(greaterThan(size,ivec2(2048)))||
+    offset<97||offset>words||size.x*size.y>words-offset)return vec4(0);
+ int solved=solvedAt(tensor);
+ vec2 extent=2.*vec2(glassRead(solved+3),glassRead(solved+4));
+ int fit=int(lane(tensor,0,7));
+ if(fit!=0){
+  vec2 scale=extent/vec2(size);
+  extent=vec2(size)*(fit==1?min(scale.x,scale.y):max(scale.x,scale.y));
+ }
+ vec2 uv=local/max(extent,vec2(.001))+.5;
+ if(any(lessThan(uv,vec2(0)))||any(greaterThan(uv,vec2(1))))return vec4(0);
+ vec2 pixel=clamp(uv*vec2(size)-.5,vec2(0),vec2(size-1));
+ ivec2 a=ivec2(pixel),b=min(a+1,size-1);vec2 f=fract(pixel);
+ return mix(mix(imageTexel(offset+a.y*size.x+a.x),imageTexel(offset+a.y*size.x+b.x),f.x),
+            mix(imageTexel(offset+b.y*size.x+a.x),imageTexel(offset+b.y*size.x+b.x),f.x),f.y);
+}
 bool documentLine(int i){
  int token=int(lane(i,6,0));
  return token>0&&token<=TEXT_LIMIT&&(s[TEXT_ATLAS+(token-1)*328+6]&1u)!=0u;
@@ -113,7 +144,8 @@ vec3 drawTensor(int i,Intersection sampleHit,vec3 c,vec3 a,vec3 b,vec4 label,vec
  int colorData=58880+(fieldId-1)*72;
  if(fieldId>0&&fieldId<=32)
   base=mix(base,sampleField(colorData,i,uv),fieldMix);
- if(lens>=0&&kind!=VP_MATERIAL)base=applyUILighting(i,base,sampleHit,px,lens);
+ if(kind==MAT_IMAGE){vec4 raster=sampleTensorImage(i,uv);base=c*(1.-raster.a)+mix(raster.rgb,tint*raster.a,tintAmount);}
+ if(lens>=0&&kind!=VP_MATERIAL&&kind!=MAT_IMAGE)base=applyUILighting(i,base,sampleHit,px,lens);
  base=mix(base,a,.45*label.y);
  if(kind==7||kind>=MAT_CLEAR||(fieldId>0&&fieldId<=32&&s[colorData+6]!=0u)){
   float light=fieldLuminance(clamp(mix(original,base,o*aa(d)),0.,1.));

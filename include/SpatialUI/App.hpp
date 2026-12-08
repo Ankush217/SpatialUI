@@ -1,7 +1,7 @@
 #pragma once
 
 #include <SpatialUI/Tensor/Recipes.hpp>
-#include <array>
+#include <unordered_map>
 #include <memory>
 
 namespace spatialui {
@@ -10,7 +10,7 @@ using Material=tensor::Material;
 using Bounds=tensor::recipe::Bounds;
 
 // A small, optional layer over the same Tensor Scene and Window. Every widget
-// handle is the actual Tensor ID. Build widgets before the first frame.
+// handle is the actual Tensor ID. Add widgets before or after the first frame.
 class App {
 public:
  using Click=std::function<void()>;
@@ -22,6 +22,9 @@ public:
                Material=Material::liquidGlass, std::optional<Bounds> bounds={});
  Widget input(std::string_view initial={}, std::optional<Bounds> bounds={});
  Widget panel(Bounds, Material=Material::glass);
+ Widget image(const std::filesystem::path&,Bounds,tensor::image::Fit=tensor::image::Fit::contain);
+ Widget image(tensor::image::Pixels,Bounds,tensor::image::Fit=tensor::image::Fit::contain);
+ void remove(Widget); // requires an open window
  void onClick(Widget, Click); // also works for actionable tensors added directly
 
  void setText(Widget,std::string_view);
@@ -37,12 +40,15 @@ public:
  glass::Config& graphics();
  tensor::Window& window();
 private:
- struct Control {tensor::Text caption{};Click click;bool editable=false;};
- std::array<Control,tensor::Scene::maxElements+1> controls_{};
+ struct Control {
+  tensor::Text caption{};Click click;bool editable=false;
+  tensor::image::Id source{};
+  std::optional<std::pair<float,float>> column;
+ };
+ std::unordered_map<Widget,Control> controls_;
  glass::Config config_;
  std::optional<tensor::Scene> scene_;
  std::unique_ptr<tensor::Window> window_;
- float nextY_=190;
  bool stop_=false,framing_=false;
  Widget addText(std::string_view,float,float,std::optional<Bounds>,
                 tensor::Role,Material,Click={});

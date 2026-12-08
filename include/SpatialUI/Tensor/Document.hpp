@@ -58,6 +58,7 @@ class DocumentView {
  friend class Window;
  struct Impl;std::unique_ptr<Impl> p_;
  void input(unsigned code,std::string_view,bool preedit);
+ bool ownsRow(Id)const;
 public:
  DocumentView(Window&,Document&,std::span<const Id> visibleRows,float widthPx,float fontPx=18,std::size_t viewportLines=0);
  ~DocumentView();

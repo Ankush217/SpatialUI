@@ -2,6 +2,7 @@
 #include "SpatialUI/Glass/Runtime.hpp"
 #include "SpatialUI/Tensor/ColorField.hpp"
 #include "SpatialUI/Tensor/Vector.hpp"
+#include "SpatialUI/Tensor/Image.hpp"
 #include "SpatialUI/Tensor/Viewport3D.hpp"
 #include <array>
 #include <cstdint>
@@ -13,10 +14,10 @@
 #include <string_view>
 #include <vector>
 namespace spatialui::tensor {
-using Id=uint32_t;            // 1-based tensor ID; zero is never an element.
+using Id=uint32_t;            // Scene-local, stable handle. Zero is never an element.
 using Text=uint32_t;          // Strongly scoped to this scene; zero means no text.
 enum class Row : uint32_t { transform, geometry, material, input, motion, layout, content, semantics, reserved=semantics };
-enum class Material : uint32_t { glass, neutral, accent, ink, opaque, outline, highContrast, solidColor, clearGlass, acrylic, paper, metal, wood, liquid, neon, hologram, viewport3D, liquidGlass, woodLight, woodDark=wood };
+enum class Material : uint32_t { glass, neutral, accent, ink, opaque, outline, highContrast, solidColor, clearGlass, acrylic, paper, metal, wood, liquid, neon, hologram, viewport3D, liquidGlass, woodLight, image=19, woodDark=wood };
 enum class Shape : uint32_t { rounded, ellipse, vectorPath, ellipsoid };
 enum class Anchor : uint32_t { none, start, center, end };
 enum class Align : uint32_t { left, center, right };
@@ -35,7 +36,7 @@ public:
 };
 struct Field {Row row;std::size_t column;};
 namespace field {
-inline constexpr Field x{Row::transform,0},y{Row::transform,1},z{Row::transform,2},yaw{Row::transform,3},pitch{Row::transform,4},roll{Row::transform,5},vectorPath{Row::transform,6},morph{Row::transform,7},viewport3D{Row::transform,6}; // same lane, used only by the viewport material
+inline constexpr Field x{Row::transform,0},y{Row::transform,1},z{Row::transform,2},yaw{Row::transform,3},pitch{Row::transform,4},roll{Row::transform,5},vectorPath{Row::transform,6},morph{Row::transform,7},viewport3D{Row::transform,6},image{Row::transform,6},imageFit{Row::transform,7};
 inline constexpr Field width{Row::geometry,0},height{Row::geometry,1},radius{Row::geometry,2},shape{Row::geometry,3},clipLeft{Row::geometry,4},clipTop{Row::geometry,5},clipRight{Row::geometry,6},clipBottom{Row::geometry,7};
 inline constexpr Field material{Row::material,0},opacity{Row::material,1},red{Row::material,2},green{Row::material,3},blue{Row::material,4},tint{Row::material,5},colorField{Row::material,6},fieldMix{Row::material,7};
 inline constexpr Field action{Row::input,0},enabled{Row::input,1},blocks{Row::input,2},shortcut{Row::input,3},draggable{Row::input,4},retainFocus{Row::input,5},dragPlane{Row::input,6},lighting{Row::input,7};
@@ -57,6 +58,12 @@ struct Query {
  std::optional<bool> enabled;
 };
 struct Edit {Id id;Element value;};
+// Validate and publish one final graph; new IDs are returned in add order.
+struct SceneChanges {
+ std::vector<Edit> edits;
+ std::vector<Id> remove;
+ std::vector<Element> add;
+};
 struct Depth {uint32_t group;float offset;};
 struct PointerState {
  Id active=0,released=0;
@@ -105,15 +112,23 @@ class Scene {
  friend class Window;
  friend class DocumentView;
  std::vector<Element> tensors_;
+ std::vector<Id> ids_;
+ Id nextId_=1;
  std::vector<std::string> text_;
+ std::vector<Text> textIds_;
+ Text nextText_=1;
+ std::size_t textSlot(Text)const;
  std::vector<color::Field> colors_;
+ std::vector<image::Pixels> images_;
+ std::vector<image::Id> imageIds_;
+ image::Id nextImage_=1;
  std::vector<vector::Pair> paths_;
  struct Viewport {viewport::Model model;viewport::Settings settings;uint32_t revision=1;};
  std::vector<Viewport> viewports_;
  std::vector<Light> lights_;
  Options options_;
  void validate(const Element&)const;
- static void validateGraph(std::span<const Element>);
+ static void validateGraph(std::span<const Element>,std::span<const Id>);
 public:
  static constexpr std::size_t maxElements=128,maxText=128,maxTextBytes=384;
  static constexpr std::size_t maxLights=4;
@@ -125,6 +140,7 @@ public:
  [[nodiscard]] std::string_view caption(Text)const;
  void setCaption(Text,std::string_view);
  color::FieldId colorField(const color::Field&);
+ image::Id image(image::Pixels);
  vector::PathId vectorPath(const vector::Path&);
  vector::PathId vectorMorph(const vector::Path& from,const vector::Path& to);
  viewport::Id viewport3D(viewport::Model,viewport::Settings={});
@@ -162,7 +178,9 @@ class Window {
  void sendCaption(Text,std::string_view);
  void nativeText();
  void refreshDraft();
+ void encode(std::span<const Element>,std::span<const Id>,std::span<uint32_t>)const;
  void sendAll(std::span<const Element>);
+ Id idAt(Id slot)const noexcept;
  void uploadLighting();
  void uploadViewports(viewport::Id replace=0,const Scene::Viewport* replacement=nullptr);
  Id checkId(Id)const;
@@ -172,6 +190,14 @@ public:
  [[nodiscard]] const Element& authored(Id)const;
  void write(Id,const Element&);
  void apply(std::span<const Edit>);
+ // Outstanding handles on erased tensors never name a later tensor.
+ [[nodiscard]] bool contains(Id)const noexcept;
+ Id add(const Element&);
+ void remove(Id);
+ [[nodiscard]] std::vector<Id> transact(const SceneChanges&);
+ Text addText(std::string_view);
+ // Releases an unreferenced caption; returns false while a tensor uses it.
+ bool releaseText(Text);
  [[nodiscard]] std::vector<Id> query(const Query&)const;
  std::size_t mutate(const Query&,const std::function<void(Id,Element&)>&);
  void arrangeDepth(const Query&,std::span<const Depth>,float response=14.f);
@@ -183,6 +209,10 @@ public:
  [[nodiscard]] PointerState pointer();
  void setCaption(Text,std::string_view);
  void setColorField(color::FieldId,const color::Field&);
+ image::Id addImage(image::Pixels);
+ void setImage(image::Id,image::Pixels);
+ // Releases a source only if unused and not recording a Tape.
+ bool releaseImage(image::Id);
  LightId addLight(Light);
  void setLight(LightId,Light);
  [[nodiscard]] const Light& light(LightId)const;

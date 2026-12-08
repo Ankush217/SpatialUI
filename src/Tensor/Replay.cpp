@@ -24,13 +24,20 @@ void Tape::append(ReplayEvent e){
 }
 void Tape::save(const std::filesystem::path& p)const{
  std::ofstream f(p);if(!f)throw std::runtime_error("Cannot open tape for writing");
- f<<"SPATIALUI_TAPE 3 "<<data_.size()<<'\n';
+ f<<"SPATIALUI_TAPE 4 "<<data_.size()<<'\n';
  for(const auto& e:data_)std::visit([&](const auto& a){
   using T=std::decay_t<decltype(a)>;
   if constexpr(std::is_same_v<T,ReplayTick>)f<<"F "<<a.input.key<<' '<<int(a.input.mouse)<<' '<<word(a.input.x)<<' '<<word(a.input.y)<<' '<<word(a.input.delta)<<' '<<a.width<<' '<<a.height<<' '<<word(a.input.scrollY)<<' '<<word(a.input.scrollX);
   else if constexpr(std::is_same_v<T,std::vector<Edit>>){
    f<<"E "<<a.size();for(const auto& edit:a){f<<' '<<edit.id;for(float cell:edit.value.data())f<<' '<<word(cell);}
-  }else if constexpr(std::is_same_v<T,CaptionChange>)f<<"T "<<a.resource<<' '<<std::quoted(a.value);
+  }else if constexpr(std::is_same_v<T,SceneChanges>){
+   f<<"G "<<a.edits.size()<<' '<<a.remove.size()<<' '<<a.add.size();
+   for(const auto& edit:a.edits){f<<' '<<edit.id;for(float cell:edit.value.data())f<<' '<<word(cell);}
+   for(auto id:a.remove)f<<' '<<id;
+   for(const auto& element:a.add)for(float cell:element.data())f<<' '<<word(cell);
+  }else if constexpr(std::is_same_v<T,CaptionCreate>)f<<"N "<<a.resource<<' '<<std::quoted(a.value);
+  else if constexpr(std::is_same_v<T,CaptionRelease>)f<<"D "<<a.resource;
+  else if constexpr(std::is_same_v<T,CaptionChange>)f<<"T "<<a.resource<<' '<<std::quoted(a.value);
   else if constexpr(std::is_same_v<T,SelectChange>)f<<"S "<<a.element;
   else if constexpr(std::is_same_v<T,RuntimeChange>){f<<"W "<<a.offset<<' '<<a.words.size();for(auto n:a.words)f<<' '<<n;}
   else{
@@ -45,7 +52,7 @@ void Tape::save(const std::filesystem::path& p)const{
 Tape Tape::load(const std::filesystem::path& path){
  if(std::filesystem::file_size(path)>maxBytes)throw std::runtime_error("Tape is too large");
  std::ifstream f(path);std::string magic;int version=0;std::size_t total=0;
- if(!(f>>magic>>version>>total)||magic!="SPATIALUI_TAPE"||(version<1||version>3)||total>maxRecords)throw std::runtime_error("Invalid replay tape header");
+ if(!(f>>magic>>version>>total)||magic!="SPATIALUI_TAPE"||(version<1||version>4)||total>maxRecords)throw std::runtime_error("Invalid replay tape header");
  Tape tape;
  for(std::size_t i=0;i<total;i++){
   char type=0;if(!(f>>type))throw std::runtime_error("Truncated tape");
@@ -66,7 +73,25 @@ Tape Tape::load(const std::filesystem::path& path){
     e.push_back({id,tensor});
    }
    tape.append(std::move(e));
-  }else if(type=='T'){
+  }else if(type=='G'&&version>=4){
+   const auto e=readInt(f),r=readInt(f),a=readInt(f);
+   if(e>Scene::maxElements||r>Scene::maxElements||a>Scene::maxElements||e+r>Scene::maxElements)
+    throw std::runtime_error("Too many scene changes");
+   auto element=[&]{
+    Element result;
+    for(unsigned row=0;row<8;row++)for(unsigned col=0;col<8;col++)result.at(Row(row),col)=readFloat(f);
+    return result;
+   };
+   SceneChanges change;
+   for(unsigned j=0;j<e;j++){auto id=readInt(f);change.edits.push_back({id,element()});}
+   for(unsigned j=0;j<r;j++)change.remove.push_back(readInt(f));
+   for(unsigned j=0;j<a;j++)change.add.push_back(element());
+   tape.append(std::move(change));
+  }else if(type=='N'&&version>=4){
+   auto id=readInt(f);std::string value;if(!(f>>std::quoted(value))||value.size()>Scene::maxTextBytes)throw std::runtime_error("Invalid created caption");
+   tape.append(CaptionCreate{id,std::move(value)});
+  }else if(type=='D'&&version>=4)tape.append(CaptionRelease{readInt(f)});
+  else if(type=='T'){
    auto id=readInt(f);std::string title;if(!(f>>std::quoted(title))||title.size()>Scene::maxTextBytes)throw std::runtime_error("Invalid tape caption");
    tape.append(CaptionChange{id,std::move(title)});
   }else if(type=='S')tape.append(SelectChange{readInt(f)});
@@ -96,7 +121,12 @@ void Tape::play(Window& w)const{
   else if constexpr(std::is_same_v<T,CaptionChange>)w.setCaption(a.resource,a.value);
   else if constexpr(std::is_same_v<T,SelectChange>)w.select(a.element);
   else if constexpr(std::is_same_v<T,ReplayViews>)w.setViews(a.views);
-  else w.recordedWrite(a.offset,a.words);
+  else if constexpr(std::is_same_v<T,SceneChanges>)(void)w.transact(a);
+  else if constexpr(std::is_same_v<T,CaptionCreate>){
+   if(w.addText(a.value)!=a.resource)throw std::runtime_error("Replay caption IDs do not match the starting scene");
+  }else if constexpr(std::is_same_v<T,CaptionRelease>){
+   if(!w.releaseText(a.resource))throw std::runtime_error("Replay caption remains in use");
+  }else w.recordedWrite(a.offset,a.words);
  },e);
 }
 }

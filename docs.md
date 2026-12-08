@@ -178,9 +178,7 @@ the graphics runtime separately. Keep the App instance alive for the entire
 window lifetime and create/use it from the UI thread.
 
 **label.** label(value, size, bounds) creates an ink-only centered caption.
-The font size is in logical design units and the facade accepts finite
-sizes 1 through 128. The underlying Tensor validator requires at least 4,
-so use 4 through 128 in applications. The default is 20. No pointer action
+The font size is in logical design units; the facade accepts finite sizes 4 through 128. The default is 20. No pointer action
 is attached; treating an ink label as a button is a validation error. If
 you want a button-shaped control with zero decoration, use a valid actionable
 Tensor material and design its focus and hit behavior explicitly.
@@ -212,11 +210,15 @@ smaller Z. To make a genuine container, add the appropriate Tensor layout
 relationship. Use setText only on a handle with a caption managed by the
 facade; a plain panel has none.
 
+**Image and removal.** App::image accepts a local PNG/JPEG path or in-memory
+RGBA image, plus bounds and optional fit. App::remove removes a live Widget,
+releasing unused facade resources. Click handlers can create or remove controls.
+
 **Implicit placements.** Omitting Bounds puts a control into a centered
 vertical column, initially around X 430 at design Y 190 plus half of the
 first control's height. Each placed item adds its default height plus a
 16-unit gap. An explicitly positioned control does not consume a column
-slot. The column rejects additions whose bottom would exceed Y 680.
+slot. Removal makes room for another control. The column rejects additions whose bottom would exceed Y 680.
 Do not use it as a scalable layout manager. Switch to explicit Bounds, a
 Tensor grid, or a virtualized list before trying to fit app-sized data into it.
 
@@ -292,9 +294,9 @@ not a promise that a point at that geometry will be unobstructed in either
 view. For pick regressions, drive the input path and assert pick diagnostics
 and the emitted Action, not only the authored field values.
 
-IDs are not globally unique, do not survive serializing a fresh scene with
-different insertion order, and cannot be used as raw vector offsets without
-subtracting one. Tensor Id, Text, color::FieldId, vector::PathId and viewport::Id
+IDs are not globally unique and do not survive building a fresh scene in a
+different order. Treat them as opaque handles, never array offsets. A removed
+handle does not name a later creation, even when the internal slot is reused. Tensor Id, Text, color::FieldId, vector::PathId and viewport::Id
 are all integer handles with different owning tables. Zero is ordinarily a
 sentinel; zero action is noninteractive, and zero caption means no caption.
 A model RowId can be a 64-bit persistent application identity; do not store
@@ -303,16 +305,15 @@ has its own one-based Part index; an animation clip index is zero-based.
 Label these different identities at application boundaries so a valid
 number from the wrong table cannot silently target the wrong thing.
 
-A Scene builds tensors, captions, vector data, color fields and model
-resources. Window receives the scene by value; move it if you no longer need
-the builder. There is no public append/remove operation for live tensors or
-live caption allocation. Make enough visual slots up front and reuse them:
-allocate one for each visible item, keep the data in an application model,
-and update slot content and state atomically. For small UI states, visibility
-can change by editing opacity and enabled fields. Set both when ghost
-interaction would be a problem. Lights have separate live add/update calls;
-do not assume that because adding a light is supported, adding an arbitrary
-new live tensor is also supported.
+A Scene builds tensors, captions, images, vector data, color fields and
+model resources. Window receives the scene by value. Window::add, remove
+and transact mutate its structure while keeping retained IDs. React to
+removal by treating the former handle as permanently retired. The renderer
+still has a finite simultaneous slot pool. Keep large datasets in an
+application model and recycle display slots. For a single transient control,
+add or remove it directly instead. Images, lights and captions have their
+own resource lifetimes. See the Live UI guide for the complete examples.
+
 
 ### Value domains and validation
 
@@ -328,7 +329,7 @@ arbitrary row index is not a supported extension mechanism.
 | --- | --- |
 | Transform: x, y, z | Logical world units, each in minus 3000 through 3000. Default x=430, y=360, z=0. With constraints, the authored coordinates may act as offsets rather than absolute positions. |
 | Transform: yaw, pitch, roll | Radians, range about plus or minus one turn. Keep orientation values finite. Positive Z increasing apparent nearness is for the unrotated camera; actual pick depth is ray-relative. |
-| Transform: vectorPath or viewport3D; morph | One shared resource lane with meaning selected by shape/material, not two resources on the same tensor. Morph fraction is 0 through 1; vector endpoints use compatible paths. A viewport needs a rounded panel. |
+| Transform: vectorPath, viewport3D or image; morph or imageFit | Resource lanes take their meaning from shape and material. Image fit can stretch, contain or cover. Morph fraction is 0 through 1; vector endpoints use compatible paths. A viewport needs a rounded panel. |
 | Geometry: width, height | Whole extents in logical units; range 1 through 5000. Defaults 160 by 60. Role does not change the meaning of these dimensions. |
 | Geometry: radius, shape | Radius 0 through 2500; for an ellipsoid it is the depth semiaxis and must be at least 1. A plain ellipse does not itself create a volume. Default rounded and radius 16. |
 | Geometry: clipLeft, clipTop, clipRight, clipBottom | Ordered logical clip rectangle; each zero pair disables clipping on that axis. Explicit ranges must be ordered and bounded by minus/plus 5000. Used in both rendering and hit rejection. |
@@ -453,8 +454,8 @@ A released drag is not an extra click.
 
 At the Scene phase text allocates a token, caption borrows a view, and
 setCaption changes that resource without making a Vulkan window. In the
-Window phase setCaption shapes and uploads updated text; do not call it
-expecting a new caption token. Window::beginEdit requires a textField with
+Window phase setCaption shapes and uploads updated text. To allocate a new
+caption token, use Window::addText; to retire an unused one, use releaseText. Window::beginEdit requires a textField with
 an editable resource, takes a snapshot, and activates native or injected
 text entry. Window::insertText replaces the current selection and preserves
 grapheme boundaries. backspace and deleteForward erase different sides of
@@ -534,7 +535,8 @@ inspect copies the named tensor's authored record and caption, asks for resolved
 
 The semantic tree from semantics(Window&) contains stable ID, role, name, enabled/shown/focus/selection and action. Accessibility(Window&, name) is an optional Linux AT-SPI bridge; pump it on the UI thread, observe connected and busName, destroy it before the window. A native service can be unavailable without breaking the regular app. A focusable action should have a meaningful accessible name and visible focus state. Test dialog entry/exit and focus restoration independently of accessibility transport. Rendering Unicode and receiving accessibility actions are separate capabilities; do not infer either from the other's test results.
 
-Tape stores ReplayEvent variants: ReplayTick, batches of Edit, CaptionChange, SelectChange, ReplayViews and supported internal RuntimeChange records. append collects, events reads, save and load serialize locally, play applies to the same initial scene and compatible environment. recordTo installs a non-owning Tape and enables fixed timing; detach before destroying it, or when resuming ordinary timing. A trace is not an asset archive, full desktop/IME replay, record of business logic or OS action history. RuntimeChange belongs to the trace protocol, not a portable offset-based rendering API. Prefer synthetic data for a regression trace; captions and text may expose what a user typed.
+Tape stores ReplayEvent variants: ReplayTick, batches of Edit, CaptionChange, SelectChange, ReplayViews, validated live SceneChanges, caption creation/release, and
+supported internal RuntimeChange records. append collects, events reads, save and load serialize locally, play applies to the same initial scene and compatible environment. recordTo installs a non-owning Tape and enables fixed timing; detach before destroying it, or when resuming ordinary timing. A trace is not an asset archive, full desktop/IME replay, record of business logic or OS action history. RuntimeChange belongs to the trace protocol, not a portable offset-based rendering API. Prefer synthetic data for a regression trace; captions and text may expose what a user typed.
 
 ### Motion, paths and films
 
@@ -1034,6 +1036,7 @@ and build routes in this manual take precedence over older preview notes.
 - [Source builds: Debian and Windows](#guide-platform-builds)
 - [Spatial views and arrangements](#guide-spatial-views)
 - [Shader-free Timeline workflow](#guide-timeline-0.6)
+- [Live tensor lifecycle, image assets and reveal sidebars](#guide-live-ui)
 - [Back Shelf navigation](#guide-back-shelf)
 - [Shared scrolling and neighbor deformation](#guide-scrolling)
 - [Virtualized table, tree and list](#guide-data-views)
@@ -1168,6 +1171,10 @@ and add `.exe` on Windows).
    keyboard focus stay on the original clip. You can also commit first
    and press **8** to collapse from the keyboard.
 
+5. Click **New clip** to add to the selected or focused track. **Remove selected**
+   deletes the clip without recreating the window. Editing another clip keeps
+   its caption draft and keyboard focus.
+
 **3–7** toggle the existing shelf, cutaway, detail zoom, dual view, and compact
 arrangement. **T** changes theme; **M** toggles reduced motion; **Ctrl+Q**
 closes the app. No video or audio decoding, project saving, or export is
@@ -1183,10 +1190,144 @@ ctest --test-dir build/linux-tensor -R 'tensor_timeline_workflow_gpu|tensor_work
 The first test drives the actual application through GPU pointer input and
 toolbar keyboard actions. It checks all three depths, pointer drag, keyboard
 nudging, single-track expansion, renaming, collapse with a live draft, focus
-preservation, and picking the same ID at the new position. The second test
+preservation, picking the same ID at the new position, and live addition and
+removal without interrupting another clip’s edit. The second test
 independently checks exact queries, rejected atomic batches, depth mapping and
 draft identity through the public API. The optional capture shows the edited
 collapsed view.
+
+<a id="guide-live-ui"></a>
+
+### Live tensor lifecycle, image assets and reveal sidebars
+
+#### Create and remove tensors while the window is open
+
+App's high-level controls use real tensor IDs, including controls created
+from a callback after the first frame. For example, this creates a real
+button, then lets you remove it by clicking it:
+
+~~~cpp
+#include <SpatialUI/App.hpp>
+
+int main() {
+    spatialui::App app("Live buttons");
+    spatialui::Widget next = 0;
+    app.button("New", [&] {
+        if (next) return;
+        next = app.button("Remove me", [&] {
+            app.remove(next);
+            next = 0;
+        });
+    });
+    return app.run();
+}
+~~~
+
+Use the SDK's usual app staging helper to compile and run this program.
+Explicit bounds are useful when you don't want the automatic column.
+Removing an automatic-column button makes room for another one.
+
+For lower-level scene work, use Window::add, Window::remove, and
+Window::contains. Use Window::transact(SceneChanges) when removals,
+edits to retained elements, and additions must publish together. The
+returned IDs correspond to the additions in order; existing IDs do
+not change. To move a retained child before removing its old parent,
+include both operations in one transaction:
+
+~~~cpp
+auto child = window.authored(childId);
+set(child, field::parent, 0.f);
+set(child, field::layoutKind, float(Layout::free));
+const auto added = window.transact({
+    {{childId, child}},       // Edit a retained tensor.
+    {parentId},              // Remove the old parent.
+    {replacementButton}     // Add a new element to the same frame.
+});
+~~~
+
+The snippet above uses variables from a live application, so it is a
+fragment. Elements in a batch must have a valid final graph. Don't use
+an ID created by the same batch until it's returned. Duplicate/dead IDs
+and removing a still-referenced parent cause the whole validation to
+fail. Build the initial scene and add legacy helper pools as usual.
+Manage the helper's own rows and buttons through that helper rather
+than deleting its internal tensors individually.
+
+Removal cancels an unfinished edit on the removed tensor, clears its
+selection, and moves focus to the next eligible control if possible.
+Other tensors keep their IDs, state, drafts and active animations.
+The same GPU state feeds drawing and picking on the next frame. If a
+pressed tensor is removed, a stale release cannot activate its replacement.
+The hard limit remains **128 simultaneously live tensors**. The internal
+GPU slot can be reused, but the retired public handle never is.
+
+Allocate caption tokens with Scene::text before opening or Window::addText
+afterward. releaseText frees an unreferenced token. Removal of a raw tensor
+doesn't automatically release its caption because resources can be shared.
+App::remove releases facade-managed captions when no other tensor references
+them. Tape supports live graph changes and caption creation/release in v4;
+older tape formats remain readable.
+
+Try the **New clip** and **Remove selected** commands in SpatialTimeline.
+New clips go into the selected or focused track if there's room. The toolbar
+keeps current edit focus when adding or removing another clip.
+
+#### Images as native tensors
+
+The simple SDK can display a local PNG or JPEG:
+
+~~~cpp
+#include <SpatialUI/App.hpp>
+
+int main() {
+    spatialui::App app("Image");
+    app.image("art.png", {430, 350, 480, 300, 12},
+              spatialui::tensor::image::Fit::contain);
+    return app.run();
+}
+~~~
+
+The file path above is relative to the process working directory; a
+shipping app can resolve its packaged art beside the executable.
+Use image::Pixels for in-memory, straight-alpha sRGB RGBA pixels packed
+via image::rgba in top-left row order. One image source can be shared
+by multiple tensors. The 8×8 tensor stores a resource handle and fit mode,
+not the pixel data. The normal compositor samples the asset, including
+in-scene refraction, subject to the renderer's existing layer budget.
+
+Use image::panel from Tensor/ImagePanel.hpp for raw scene authoring.
+Its fit can stretch to bounds, contain (transparent letterboxing),
+or cover (center-crop). Register a source with Scene::image or
+Window::addImage, and replace its pixels with Window::setImage.
+Window::releaseImage frees a source after its last tensor is removed.
+Use a nonzero action to make the panel actionable. The hit area is the
+ordinary rounded or elliptical geometry; transparent pixels do not
+change the hit shape. Specify clipping/opacity using the normal tensor
+fields. Budgets: 32 images, maximum edge 2,048 pixels, 4,194,304 pixels
+combined. The file decoder accepts PNG and JPEG up to 32 MiB; live
+image resource changes are not recorded by Tape.
+
+#### Sliding reveal sidebar
+
+Include Tensor/Sidebar.hpp, create a Sidebar with the Scene, options, and
+a short array of SidebarItems, then pass the Window's Action to
+Sidebar::handle first. Handle application actions that it didn't consume,
+and call sidebar.update(window, elapsedSeconds) once after each successful
+frame. Use your frame delta rather than counting frames to set the speed.
+The sidebar lives in pinned design coordinates and comes with a narrow
+trigger rail on the left. Its width, height, rail width, vertical position,
+depth, material, reveal duration, hide delay and optional keyboard
+shortcut are configurable through SidebarOptions.
+
+Hover the rail to reveal it; moving into the bar keeps it open. Leaving it
+starts the hide delay, then the bar slides and fades shut. A pointer click,
+touch that the platform maps to a click, or keyboard activation pins or
+unpins it. Escape dismisses it. Reduced motion snaps to the same open or
+closed state. While the bar hides, items stop responding to input instead
+of accepting clicks as invisible targets. It does not require the window
+to allocate a second scene or custom shaders. For a full example, run
+SpatialSidebar. Keyboard activation is supported through the GLFW
+input path; native touchscreen gesture recognition is separate.
 
 <a id="guide-back-shelf"></a>
 
@@ -2284,8 +2425,8 @@ For visual regression baselines, pass a .ppm output path to `Window::frame` at a
 
 ## Public header reference
 
-Scope: 24 installed SDK headers and 48 source-only
-headers, for 72 public-include files in this checkout.
+Scope: 27 installed SDK headers and 48 source-only
+headers, for 75 public-include files in this checkout.
 These listings show exact default values, overloads, enum values, aliases,
 limits and inline implementations. They are provided by header so that
 searching for a qualified family or filename can find it without reliance
@@ -2312,6 +2453,8 @@ public API merely because the package contains artifacts or depends on them.
 - [SpatialUI/Tensor/DataView.hpp](#api-spatialui-tensor-dataview-hpp)
 - [SpatialUI/Tensor/Document.hpp](#api-spatialui-tensor-document-hpp)
 - [SpatialUI/Tensor/Film.hpp](#api-spatialui-tensor-film-hpp)
+- [SpatialUI/Tensor/Image.hpp](#api-spatialui-tensor-image-hpp)
+- [SpatialUI/Tensor/ImagePanel.hpp](#api-spatialui-tensor-imagepanel-hpp)
 - [SpatialUI/Tensor/Inspector.hpp](#api-spatialui-tensor-inspector-hpp)
 - [SpatialUI/Tensor/Layout.hpp](#api-spatialui-tensor-layout-hpp)
 - [SpatialUI/Tensor/Motion.hpp](#api-spatialui-tensor-motion-hpp)
@@ -2319,6 +2462,7 @@ public API merely because the package contains artifacts or depends on them.
 - [SpatialUI/Tensor/Replay.hpp](#api-spatialui-tensor-replay-hpp)
 - [SpatialUI/Tensor/Scene.hpp](#api-spatialui-tensor-scene-hpp)
 - [SpatialUI/Tensor/Scroll.hpp](#api-spatialui-tensor-scroll-hpp)
+- [SpatialUI/Tensor/Sidebar.hpp](#api-spatialui-tensor-sidebar-hpp)
 - [SpatialUI/Tensor/Vector.hpp](#api-spatialui-tensor-vector-hpp)
 - [SpatialUI/Tensor/Viewport3D.hpp](#api-spatialui-tensor-viewport3d-hpp)
 - [SpatialUI/Tensor/Wood.hpp](#api-spatialui-tensor-wood-hpp)
@@ -2386,7 +2530,7 @@ Small facade over one owned Tensor scene/window. Widget, Bounds and Material are
 #pragma once
 
 #include <SpatialUI/Tensor/Recipes.hpp>
-#include <array>
+#include <unordered_map>
 #include <memory>
 
 namespace spatialui {
@@ -2395,7 +2539,7 @@ using Material=tensor::Material;
 using Bounds=tensor::recipe::Bounds;
 
 // A small, optional layer over the same Tensor Scene and Window. Every widget
-// handle is the actual Tensor ID. Build widgets before the first frame.
+// handle is the actual Tensor ID. Add widgets before or after the first frame.
 class App {
 public:
  using Click=std::function<void()>;
@@ -2407,6 +2551,9 @@ public:
                Material=Material::liquidGlass, std::optional<Bounds> bounds={});
  Widget input(std::string_view initial={}, std::optional<Bounds> bounds={});
  Widget panel(Bounds, Material=Material::glass);
+ Widget image(const std::filesystem::path&,Bounds,tensor::image::Fit=tensor::image::Fit::contain);
+ Widget image(tensor::image::Pixels,Bounds,tensor::image::Fit=tensor::image::Fit::contain);
+ void remove(Widget); // requires an open window
  void onClick(Widget, Click); // also works for actionable tensors added directly
 
  void setText(Widget,std::string_view);
@@ -2422,12 +2569,15 @@ public:
  glass::Config& graphics();
  tensor::Window& window();
 private:
- struct Control {tensor::Text caption{};Click click;bool editable=false;};
- std::array<Control,tensor::Scene::maxElements+1> controls_{};
+ struct Control {
+  tensor::Text caption{};Click click;bool editable=false;
+  tensor::image::Id source{};
+  std::optional<std::pair<float,float>> column;
+ };
+ std::unordered_map<Widget,Control> controls_;
  glass::Config config_;
  std::optional<tensor::Scene> scene_;
  std::unique_ptr<tensor::Window> window_;
- float nextY_=190;
  bool stop_=false,framing_=false;
  Widget addText(std::string_view,float,float,std::optional<Bounds>,
                 tensor::Role,Material,Click={});
@@ -2570,6 +2720,7 @@ public:
  void setTextEntry(bool enabled);
  std::string takeTextEvents();
  void viewportData(std::span<const uint32_t>,unsigned slots);
+ void imageData(std::span<const uint32_t>);
  void writeViewport(std::size_t,std::span<const uint32_t>);
  void updateFont(std::size_t wordOffset,std::span<const uint32_t>);
  void clipboard(std::string_view);
@@ -3641,6 +3792,7 @@ class DocumentView {
  friend class Window;
  struct Impl;std::unique_ptr<Impl> p_;
  void input(unsigned code,std::string_view,bool preedit);
+ bool ownsRow(Id)const;
 public:
  DocumentView(Window&,Document&,std::span<const Id> visibleRows,float widthPx,float fontPx=18,std::size_t viewportLines=0);
  ~DocumentView();
@@ -3712,6 +3864,58 @@ public:
           std::string_view first,std::string_view second={},bool right=false);
  int run(int argc,char** argv,std::string_view title)&&;
 };
+}
+~~~
+
+<a id="api-spatialui-tensor-image-hpp"></a>
+
+#### SpatialUI/Tensor/Image.hpp
+
+Installed advanced Tensor SDK. See Part II/III for behavior and resource contracts.
+
+~~~cpp
+#pragma once
+#include <cstdint>
+#include <filesystem>
+#include <span>
+#include <vector>
+
+namespace spatialui::tensor::image {
+using Id = std::uint32_t;
+enum class Fit : std::uint32_t { stretch, contain, cover };
+inline constexpr unsigned maxImages = 32, maxEdge = 2048;
+inline constexpr std::size_t maxPixels = 4u * 1024u * 1024u;
+struct Pixels {
+ unsigned width{}, height{};
+ // Top-left row order, straight sRGB color and alpha; low byte is red.
+ std::vector<std::uint32_t> rgba;
+};
+constexpr std::uint32_t rgba(std::uint8_t r,std::uint8_t g,std::uint8_t b,std::uint8_t a=255) noexcept {
+ return std::uint32_t(r)|(std::uint32_t(g)<<8)|(std::uint32_t(b)<<16)|(std::uint32_t(a)<<24);
+}
+void validate(const Pixels&);
+// Load PNG or JPEG. The decoded dimensions must fit maxEdge.
+[[nodiscard]] Pixels load(const std::filesystem::path&);
+[[nodiscard]] std::vector<std::uint32_t> pack(std::span<const Pixels>);
+}
+~~~
+
+<a id="api-spatialui-tensor-imagepanel-hpp"></a>
+
+#### SpatialUI/Tensor/ImagePanel.hpp
+
+Installed advanced Tensor SDK. See Part II/III for behavior and resource contracts.
+
+~~~cpp
+#pragma once
+#include "Image.hpp"
+#include "Recipes.hpp"
+
+namespace spatialui::tensor::image {
+inline Element panel(recipe::Bounds bounds,Id source,Fit fit=Fit::contain,std::uint32_t action=0){
+ auto e=action?recipe::button(bounds,0,action,Material::image):recipe::panel(bounds,Material::image);
+ set(e,field::image,float(source));set(e,field::imageFit,float(fit));return e;
+}
 }
 ~~~
 
@@ -4011,11 +4215,13 @@ Record and play a bounded local interaction trace for the same scene. Keep a rec
 #include <variant>
 namespace spatialui::tensor {
 struct CaptionChange {Text resource;std::string value;};
+struct CaptionCreate {Text resource;std::string value;};
+struct CaptionRelease {Text resource;};
 struct SelectChange {Id element;};
 struct ReplayTick {glass::Input input;int width=0,height=0;};
 struct ReplayViews {Views views;};
 struct RuntimeChange {std::size_t offset;std::vector<uint32_t> words;};
-using ReplayEvent=std::variant<ReplayTick,std::vector<Edit>,CaptionChange,SelectChange,ReplayViews,RuntimeChange>;
+using ReplayEvent=std::variant<ReplayTick,std::vector<Edit>,CaptionChange,SelectChange,ReplayViews,RuntimeChange,SceneChanges,CaptionCreate,CaptionRelease>;
 class Tape {
  std::vector<ReplayEvent> data_;
 public:
@@ -4033,13 +4239,14 @@ public:
 
 #### SpatialUI/Tensor/Scene.hpp
 
-Current Tensor scene, 64 named lanes, authored resources, live Window and input diagnostics. See Part II for field values, identity, timing and activation. No live allocation of new tensors after open.
+Current Tensor scene, 64 named lanes, authored resources, live Window and input diagnostics. See Part II for field values, identity, timing and activation. Window now supports live transactions with stable authored handles.
 
 ~~~cpp
 #pragma once
 #include "SpatialUI/Glass/Runtime.hpp"
 #include "SpatialUI/Tensor/ColorField.hpp"
 #include "SpatialUI/Tensor/Vector.hpp"
+#include "SpatialUI/Tensor/Image.hpp"
 #include "SpatialUI/Tensor/Viewport3D.hpp"
 #include <array>
 #include <cstdint>
@@ -4051,10 +4258,10 @@ Current Tensor scene, 64 named lanes, authored resources, live Window and input 
 #include <string_view>
 #include <vector>
 namespace spatialui::tensor {
-using Id=uint32_t;            // 1-based tensor ID; zero is never an element.
+using Id=uint32_t;            // Scene-local, stable handle. Zero is never an element.
 using Text=uint32_t;          // Strongly scoped to this scene; zero means no text.
 enum class Row : uint32_t { transform, geometry, material, input, motion, layout, content, semantics, reserved=semantics };
-enum class Material : uint32_t { glass, neutral, accent, ink, opaque, outline, highContrast, solidColor, clearGlass, acrylic, paper, metal, wood, liquid, neon, hologram, viewport3D, liquidGlass, woodLight, woodDark=wood };
+enum class Material : uint32_t { glass, neutral, accent, ink, opaque, outline, highContrast, solidColor, clearGlass, acrylic, paper, metal, wood, liquid, neon, hologram, viewport3D, liquidGlass, woodLight, image=19, woodDark=wood };
 enum class Shape : uint32_t { rounded, ellipse, vectorPath, ellipsoid };
 enum class Anchor : uint32_t { none, start, center, end };
 enum class Align : uint32_t { left, center, right };
@@ -4073,7 +4280,7 @@ public:
 };
 struct Field {Row row;std::size_t column;};
 namespace field {
-inline constexpr Field x{Row::transform,0},y{Row::transform,1},z{Row::transform,2},yaw{Row::transform,3},pitch{Row::transform,4},roll{Row::transform,5},vectorPath{Row::transform,6},morph{Row::transform,7},viewport3D{Row::transform,6}; // same lane, used only by the viewport material
+inline constexpr Field x{Row::transform,0},y{Row::transform,1},z{Row::transform,2},yaw{Row::transform,3},pitch{Row::transform,4},roll{Row::transform,5},vectorPath{Row::transform,6},morph{Row::transform,7},viewport3D{Row::transform,6},image{Row::transform,6},imageFit{Row::transform,7};
 inline constexpr Field width{Row::geometry,0},height{Row::geometry,1},radius{Row::geometry,2},shape{Row::geometry,3},clipLeft{Row::geometry,4},clipTop{Row::geometry,5},clipRight{Row::geometry,6},clipBottom{Row::geometry,7};
 inline constexpr Field material{Row::material,0},opacity{Row::material,1},red{Row::material,2},green{Row::material,3},blue{Row::material,4},tint{Row::material,5},colorField{Row::material,6},fieldMix{Row::material,7};
 inline constexpr Field action{Row::input,0},enabled{Row::input,1},blocks{Row::input,2},shortcut{Row::input,3},draggable{Row::input,4},retainFocus{Row::input,5},dragPlane{Row::input,6},lighting{Row::input,7};
@@ -4095,6 +4302,12 @@ struct Query {
  std::optional<bool> enabled;
 };
 struct Edit {Id id;Element value;};
+// Validate and publish one final graph; new IDs are returned in add order.
+struct SceneChanges {
+ std::vector<Edit> edits;
+ std::vector<Id> remove;
+ std::vector<Element> add;
+};
 struct Depth {uint32_t group;float offset;};
 struct PointerState {
  Id active=0,released=0;
@@ -4143,15 +4356,23 @@ class Scene {
  friend class Window;
  friend class DocumentView;
  std::vector<Element> tensors_;
+ std::vector<Id> ids_;
+ Id nextId_=1;
  std::vector<std::string> text_;
+ std::vector<Text> textIds_;
+ Text nextText_=1;
+ std::size_t textSlot(Text)const;
  std::vector<color::Field> colors_;
+ std::vector<image::Pixels> images_;
+ std::vector<image::Id> imageIds_;
+ image::Id nextImage_=1;
  std::vector<vector::Pair> paths_;
  struct Viewport {viewport::Model model;viewport::Settings settings;uint32_t revision=1;};
  std::vector<Viewport> viewports_;
  std::vector<Light> lights_;
  Options options_;
  void validate(const Element&)const;
- static void validateGraph(std::span<const Element>);
+ static void validateGraph(std::span<const Element>,std::span<const Id>);
 public:
  static constexpr std::size_t maxElements=128,maxText=128,maxTextBytes=384;
  static constexpr std::size_t maxLights=4;
@@ -4163,6 +4384,7 @@ public:
  [[nodiscard]] std::string_view caption(Text)const;
  void setCaption(Text,std::string_view);
  color::FieldId colorField(const color::Field&);
+ image::Id image(image::Pixels);
  vector::PathId vectorPath(const vector::Path&);
  vector::PathId vectorMorph(const vector::Path& from,const vector::Path& to);
  viewport::Id viewport3D(viewport::Model,viewport::Settings={});
@@ -4200,7 +4422,9 @@ class Window {
  void sendCaption(Text,std::string_view);
  void nativeText();
  void refreshDraft();
+ void encode(std::span<const Element>,std::span<const Id>,std::span<uint32_t>)const;
  void sendAll(std::span<const Element>);
+ Id idAt(Id slot)const noexcept;
  void uploadLighting();
  void uploadViewports(viewport::Id replace=0,const Scene::Viewport* replacement=nullptr);
  Id checkId(Id)const;
@@ -4210,6 +4434,14 @@ public:
  [[nodiscard]] const Element& authored(Id)const;
  void write(Id,const Element&);
  void apply(std::span<const Edit>);
+ // Outstanding handles on erased tensors never name a later tensor.
+ [[nodiscard]] bool contains(Id)const noexcept;
+ Id add(const Element&);
+ void remove(Id);
+ [[nodiscard]] std::vector<Id> transact(const SceneChanges&);
+ Text addText(std::string_view);
+ // Releases an unreferenced caption; returns false while a tensor uses it.
+ bool releaseText(Text);
  [[nodiscard]] std::vector<Id> query(const Query&)const;
  std::size_t mutate(const Query&,const std::function<void(Id,Element&)>&);
  void arrangeDepth(const Query&,std::span<const Depth>,float response=14.f);
@@ -4221,6 +4453,10 @@ public:
  [[nodiscard]] PointerState pointer();
  void setCaption(Text,std::string_view);
  void setColorField(color::FieldId,const color::Field&);
+ image::Id addImage(image::Pixels);
+ void setImage(image::Id,image::Pixels);
+ // Releases a source only if unused and not recording a Tape.
+ bool releaseImage(image::Id);
  LightId addLight(Light);
  void setLight(LightId,Light);
  [[nodiscard]] const Light& light(LightId)const;
@@ -4410,6 +4646,130 @@ struct Region {
   set(unscrolled,field::offsetX,get(unscrolled,field::offsetX)-float(x.position())+horizontalSpacing);
   set(unscrolled,field::offsetY,get(unscrolled,field::offsetY)-float(y.position())+verticalSpacing);
   return unscrolled;
+ }
+};
+}
+~~~
+
+<a id="api-spatialui-tensor-sidebar-hpp"></a>
+
+#### SpatialUI/Tensor/Sidebar.hpp
+
+Installed advanced Tensor SDK. See Part II/III for behavior and resource contracts.
+
+~~~cpp
+#pragma once
+#include "Recipes.hpp"
+#include <cmath>
+#include <span>
+#include <stdexcept>
+
+namespace spatialui::tensor {
+
+// Coordinates are in the pinned 860 x 720 design space. Positive z is forward.
+struct SidebarOptions {
+ float x=12, y=130, width=240, height=440, railWidth=46, z=200;
+ float revealSeconds=.22f, hideDelay=.16f;
+ Material background=Material::liquidGlass;
+ uint32_t toggleAction=8000;
+ uint32_t shortcut=0; // optional logical numeric-key code (110..118)
+};
+struct SidebarItem {
+ std::string_view label; // copied into a caption resource during construction
+ uint32_t action;
+};
+
+// Author once, then call update after each completed frame. Dispatch a trigger
+// action through handle before dispatching your own item actions. Pointer hover
+// is transient; activating the rail pins/unpins it for touch and keyboard.
+class Sidebar {
+ SidebarOptions opts_;
+ Id rail_{};
+ std::vector<Id> elements_;
+ std::vector<Id> items_;
+ float progress_=0, outside_=0;
+ bool locked_=false, wanted_=false, suppressHover_=false, dragging_=false;
+ bool over(float x,float y,float left,float right) const {
+  return x>=left&&x<=right&&y>=opts_.y&&y<=opts_.y+opts_.height;
+ }
+ static float ease(float t) { return t*t*(3-2*t); }
+public:
+ Sidebar(Scene& scene, SidebarOptions opts,std::span<const SidebarItem> items):opts_(opts) {
+  if(!(opts.x>=0&&opts.y>=0&&opts.height>=44&&opts.railWidth>=28&&opts.width>opts.railWidth+24&&
+       opts.x+opts.width<=860&&opts.y+opts.height<=720&&std::isfinite(opts.z)&&std::abs(opts.z)<=2990&&
+       std::isfinite(opts.revealSeconds)&&opts.revealSeconds>0&&std::isfinite(opts.hideDelay)&&opts.hideDelay>=0)||
+       items.size()>Scene::maxElements-2||
+       float(items.size())*49.f+12.f>opts.height||!opts.toggleAction)
+   throw std::invalid_argument("Invalid Sidebar options or item layout");
+  Scene draft=scene;
+  auto pin=[](Element& e){set(e,field::pinned,1);set(e,field::response,0);};
+  auto rail=recipe::button({opts.x+opts.railWidth/2,opts.y+opts.height/2,
+        opts.railWidth,opts.height,opts.z+3},draft.text("»"),opts.toggleAction,Material::accent);
+  pin(rail);set(rail,field::shortcut,float(opts.shortcut));
+  rail_=draft.add(rail);
+  const float left=opts.x+opts.railWidth, width=opts.width-opts.railWidth;
+  auto addHidden=[&](Element e){
+   pin(e);
+   set(e,field::clipLeft,left);set(e,field::clipRight,left+width);
+   set(e,field::clipTop,opts.y);set(e,field::clipBottom,opts.y+opts.height);
+   set(e,field::offsetX,-width);set(e,field::opacity,0);set(e,field::enabled,0);
+   auto id=draft.add(e);elements_.push_back(id);return id;
+  };
+  auto back=recipe::panel({left+width/2,opts.y+opts.height/2,width,opts.height,opts.z},opts.background);
+  set(back,field::blocks,1);addHidden(back);
+  for(const auto& item:items) {
+   if(!item.action||item.action==opts.toggleAction)throw std::invalid_argument("Sidebar item action conflicts with rail");
+   auto e=recipe::button({left+width/2,opts.y+31.f+49.f*float(items_.size()),width-18.f,42,opts.z+1},
+       draft.text(item.label),item.action,Material::neutral);
+   items_.push_back(addHidden(e));
+  }
+  scene=std::move(draft);
+ }
+ [[nodiscard]] Id trigger() const noexcept {return rail_;}
+ [[nodiscard]] std::span<const Id> items() const noexcept {return items_;}
+ [[nodiscard]] float progress() const noexcept {return progress_;}
+ [[nodiscard]] bool pinned() const noexcept {return locked_;}
+ bool handle(Action action) {
+  if(action.tensor!=rail_||action.code!=opts_.toggleAction)return false;
+  locked_=!locked_;
+  suppressHover_=!locked_;
+  outside_=0;
+  return true;
+ }
+ void update(Window& window,float dt) {
+  if(!std::isfinite(dt)||dt<0)throw std::invalid_argument("Invalid Sidebar frame delta");
+  auto input=window.lastInput();
+  float left=opts_.x+opts_.railWidth,width=opts_.width-opts_.railWidth;
+  bool onRail=over(input.x,input.y,opts_.x,left)&&window.hovered()==rail_;
+  bool onBar=progress_>0&&over(input.x,input.y,left,left+width*ease(progress_));
+  if(input.mouse==glass::Pointer::press&&(onRail||onBar))dragging_=true;
+  if(input.mouse==glass::Pointer::release)dragging_=false;
+  if(!onRail&&!onBar)suppressHover_=false;
+  if(input.key==103&&(wanted_||locked_)){
+   locked_=false;suppressHover_=true;outside_=opts_.hideDelay;
+   if(auto focus=window.focused();std::ranges::find(items_,focus)!=items_.end())
+    window.requestFocus(rail_);
+  }
+  const bool present=locked_||(!suppressHover_&&(onRail||onBar||dragging_));
+  outside_=present?0.f:outside_+dt;
+  const bool desired=present||(wanted_&&outside_<opts_.hideDelay);
+  float next=window.reducedMotion()?(desired?1.f:0.f)
+     :std::clamp(progress_+(desired?dt:-dt)/opts_.revealSeconds,0.f,1.f);
+  if(next==progress_&&desired==wanted_)return;
+  if(!desired)
+   if(auto focus=window.focused();std::ranges::find(items_,focus)!=items_.end())
+    window.requestFocus(rail_);
+  std::vector<Edit> edits;
+  for(auto id:elements_){
+   auto e=window.authored(id);
+   const float visible=ease(next);
+   set(e,field::offsetX,-width*(1.f-visible));
+   set(e,field::opacity,visible);
+   set(e,field::enabled,desired&&visible>=.32f?1.f:0.f);
+   edits.push_back({id,e});
+  }
+  window.apply(edits);
+  progress_=next;wanted_=desired;
  }
 };
 }
@@ -7331,7 +7691,8 @@ cmake --build --preset linux-tensor --target SpatialPondFilm
 | Application | Translation unit | Output folder | Read this for |
 | --- | --- | --- | --- |
 | [SpatialTensorLab](#program-spatialtensorlab) | examples/tensor_lab.cpp | bin/tensor | Basic authored tensors, release actions and applying edits to a stable ID. |
-| [SpatialTimeline](#program-spatialtimeline) | examples/timeline.cpp | bin/timeline | Three tracks, sorting/positions, rename, expand/restore and stable focus. Run --self-test to exercise the workflow. |
+| [SpatialTimeline](#program-spatialtimeline) | examples/timeline.cpp | bin/timeline | Three tracks, live clip add/remove, rename, expand/restore and stable focus. Run --self-test to exercise the workflow. |
+| [SpatialSidebar](#program-spatialsidebar) | examples/sidebar.cpp | bin/sidebar | Reusable hover reveal with smooth reversal, pinning and Escape dismissal; run --self-test. |
 | [SpatialWorkbench](#program-spatialworkbench) | examples/workbench.cpp | bin/workbench | Shared scene in multiple orthographic lenses, pinned controls and cutaway instead of two duplicate scenes. |
 | [SpatialStudio](#program-spatialstudio) | examples/studio.cpp | bin/studio | Semantic groups, Inspector and state/replay instrumentation. Use --inspect and optionally --inspect-report FILE. |
 | [SpatialShelfLab](#program-spatialshelflab) | examples/shelf_lab.cpp | bin/shelf | Working/reference/alternate/archive navigation and side-by-side compare, keeping IDs stable. |
@@ -7455,7 +7816,7 @@ int main(int argc,char** argv){
 
 #### SpatialTimeline
 
-Three tracks, sorting/positions, rename, expand/restore and stable focus. Run --self-test to exercise the workflow.
+Three tracks, live clip add/remove, rename, expand/restore and stable focus. Run --self-test to exercise the workflow.
 
 Source: examples/timeline.cpp. Build target: SpatialTimeline. Output: bin/timeline.
 
@@ -7472,6 +7833,7 @@ Source: examples/timeline.cpp. Build target: SpatialTimeline. Output: bin/timeli
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <tuple>
 using namespace spatialui::tensor;
 namespace R=spatialui::tensor::recipe;
 namespace G=spatialui::glass;
@@ -7495,7 +7857,7 @@ int main(int argc,char** argv){
    else if(a=="--trace-actions")trace=true;
    else if(a=="--frames"&&i+1<argc){frames=std::stoi(argv[++i]);if(frames<1)throw std::invalid_argument("Use positive frame limit");}
    else if(a=="--capture"&&i+1<argc)capture=argv[++i];
-   else if(a=="--help"){std::cout<<"SpatialTimeline [--exploded] [--validate] [--reduce-motion] [--self-test]\nAudio-track colors show example levels (no audio decoding). Drag a clip to move it. Use Rename for the selected clip, then Enter or Esc. 1 separates/restacks all tracks; 2 renames; 8 expands/collapses one track. Tab selects a keyboard target; Left/Right nudge the focused clip.\n";return 0;}
+   else if(a=="--help"){std::cout<<"SpatialTimeline [--exploded] [--validate] [--reduce-motion] [--self-test]\nAudio-track colors show example levels (no audio decoding). Drag a clip to move it. Use Rename for the selected clip, then Enter or Esc. 1 separates/restacks all tracks; 2 renames; 8 expands/collapses one track. Tab selects a keyboard target; Left/Right nudge the focused clip. New Clip and Remove operate on the live scene.\n";return 0;}
    else throw std::invalid_argument("Unknown or incomplete option: "+a);
   }
   if(!capture.empty()&&!frames&&!selfTest)throw std::invalid_argument("--capture needs --frames or --self-test");
@@ -7576,6 +7938,12 @@ int main(int argc,char** argv){
    set(button,field::shortcut,float(112+i));set(button,field::pinned,1);
    set(button,field::retainFocus,1);set(button,field::fontSize,12);set(button,field::radius,9);scene.add(button);
   }
+  for(auto [label,code,x]:std::array<std::tuple<const char*,uint32_t,float>,2>{
+      {{"New clip",46,325},{"Remove selected",47,516}}}){
+   auto command=R::button({x,676,170,32,26},scene.text(label),code,code==46?Material::accent:Material::neutral);
+   set(command,field::pinned,1);set(command,field::retainFocus,1);set(command,field::fontSize,14);
+   scene.add(command);
+  }
   Window window({G::Runtime::executableDirectory(argv[0]),"SpatialUI | Tensor Timeline","tensor",{},validation,false},std::move(scene));
   Query tracksQuery;tracksQuery.tagsAll=Track;
   bool exploded=false,split=false,shelf=false,cut=false,detailOn=false,compact=false;
@@ -7586,10 +7954,8 @@ int main(int argc,char** argv){
    if(cut)v.first.maximum=18;
    window.setViews(v);
   };
-  const std::array<FieldEdit,2> home{{{firstClip,field::width,98},{firstClip,field::roll,0}}};
-  const std::array<FieldEdit,2> folded{{{firstClip,field::width,64},{firstClip,field::roll,-.10f}}};
-  window.defineArrangement("full",home);window.defineArrangement("compact",folded);
-  auto isClip=[&](Id id){return id&&(uint32_t(get(window.authored(id),field::tags))&Clip);};
+  Id compactTarget=0;float fullWidth=0,fullRoll=0;
+  auto isClip=[&](Id id){return window.contains(id)&&(uint32_t(get(window.authored(id),field::tags))&Clip);};
   auto activeClip=[&](){
    for(Id id:{window.editing(),window.focused(),window.selected()})if(isClip(id))return id;
    return Id(0);
@@ -7616,6 +7982,50 @@ int main(int argc,char** argv){
    char msg[48];std::snprintf(msg,sizeof(msg),"Clip position  %04.1f s",double((x-half-244.f)/26.5f));
    window.setCaption(status,msg);
   };
+  unsigned nextClipName=1;
+  auto addClip=[&](){
+   const auto selected=activeClip();
+   const auto track=selected?unsigned(get(window.authored(selected),field::group)):1u;
+   Query sameTrack; sameTrack.group=track;sameTrack.tagsAll=Clip;
+   constexpr float width=70, gap=5;
+   const float y=287.f+83.f*(track-1);
+   std::vector<std::pair<float,float>> used;
+   for(const auto id:window.query(sameTrack)){
+    const auto& clip=window.authored(id);const auto half=get(clip,field::width)*.5f;
+    used.emplace_back(get(clip,field::x)-half,get(clip,field::x)+half);
+   }
+   std::ranges::sort(used);
+   float left=245;
+   for(auto [start,end]:used){if(left+width+gap<=start)break;left=std::max(left,end+gap);}
+   if(left+width>779||window.diagnostics().elements>=Scene::maxElements||
+      window.diagnostics().captions>=Scene::maxText){
+    window.setCaption(status,"No room for a new clip.");return Id{};
+   }
+   const auto title=window.addText("Take "+std::to_string(nextClipName++));
+   auto e=decorate(R::button({left+width*.5f,y,width,44,21},title,109,Material::accent),
+                   track,Track|Clip,colors[track-1],.77f);
+   set(e,field::role,float(Role::textField));set(e,field::radius,10);set(e,field::fontSize,15);
+   set(e,field::draggable,1);set(e,field::pressDepth,0);
+   if(track>1)K::bind(e,track==2?narration:music);
+   if(expandedTrack||exploded){
+    set(e,field::layerDepth,expandedTrack?(track==expandedTrack?110.f:-65.f):120.f*(float(track)-2.f));
+    set(e,field::layerResponse,14);
+   }
+   const auto id=window.add(e);
+   if(!window.editing()){window.select(id);window.requestFocus(id);}
+   window.setCaption(status,"Added a live clip.");
+   return id;
+  };
+  auto removeClip=[&](){
+   const auto selected=window.selected();
+   if(!isClip(selected)){window.setCaption(status,"Select a clip to remove.");return;}
+   const auto title=Text(get(window.authored(selected),field::caption));
+   window.remove(selected);if(title)(void)window.releaseText(title);
+   if(shelf){shelf=false;window.setFocusShelf(std::nullopt);}
+   if(dragged==selected)dragged=0;
+   if(compactTarget==selected){compactTarget=0;compact=false;}
+   window.setCaption(status,"Removed the selected clip.");
+  };
   auto process=[&](){
    if(auto picked=window.takeCycle()){
     if(uint32_t(get(window.authored(picked),field::tags))&Clip){window.select(picked);window.setCaption(status,"Cycled to another clip under pointer.");}
@@ -7630,15 +8040,28 @@ int main(int argc,char** argv){
     }else if(a->code==41){cut=!cut;updateViews();}
     else if(a->code==42){detailOn=!detailOn;updateViews();}
     else if(a->code==43){split=!split;updateViews();}
-    else if(a->code==44){compact=!compact;window.playArrangement(compact?"compact":"full",11);}
+    else if(a->code==44){
+     Id target=compact?compactTarget:activeClip();
+     if(isClip(target)){
+      auto e=window.authored(target);
+      if(!compact){compactTarget=target;fullWidth=get(e,field::width);fullRoll=get(e,field::roll);}
+      compact=!compact;
+      const std::array<FieldEdit,2> pose{{
+       {target,field::width,compact?std::min(64.f,fullWidth):fullWidth},
+       {target,field::roll,compact?-.10f:fullRoll}}};
+      window.defineArrangement("Density",pose);window.playArrangement("Density",11);
+     }
+    }
     else if(a->code==45){
      if(expandedTrack)expandedTrack=0;
      else if(const Id clip=activeClip()){
       window.select(clip);expandedTrack=unsigned(get(window.authored(clip),field::group));
      }
      exploded=false;updateDepth();
-    }else if(a->code==12){window.beginEdit(project);window.setCaption(status,"Editing the sequence name.");}
-    else if(a->code>=100&&a->code<109){window.select(a->tensor);window.setCaption(status,"Selected. Drag or rename this clip.");}
+    }else if(a->code==46){(void)addClip();}
+    else if(a->code==47){removeClip();}
+    else if(a->code==12){window.beginEdit(project);window.setCaption(status,"Editing the sequence name.");}
+    else if(a->code>=100&&a->code<=109){window.select(a->tensor);window.setCaption(status,"Selected. Drag or rename this clip.");}
    }
    auto p=window.pointer();Id source=p.active?p.active:p.released;
    if(source==scrub.track){
@@ -7715,7 +8138,23 @@ int main(int argc,char** argv){
     bool saved=false;for(int i=0;i<30&&!saved;++i)saved=window.frame(G::Input{-1,G::Pointer::move,restored.x,restored.y,.016f},capture);
     expect(saved,"Rendered capture was not saved");
    }
-   std::cout<<"PASS: stock Tensor Timeline: three depths, drag and keyboard move, single-track expand, rename and collapse keep ID, value, and keyboard focus.\n";
+   // Add and remove from real toolbar actions without rebuilding the window.
+   Query clips;clips.tagsAll=Clip;
+   const auto count=window.query(clips).size();
+   click(325,676);pump();
+   const Id added=window.selected();
+   expect(window.query(clips).size()==count+1&&added!=firstClip&&isClip(added),"Toolbar created a real tensor after open");
+   auto addedAt=window.solved(added);
+   click(addedAt.x,addedAt.y);
+   expect(window.selected()==added&&window.hovered()==added,"New clip renders and picks through the same scene");
+   window.beginEdit(firstClip);
+   window.insertText(" draft");
+   click(516,676);pump();
+   expect(!window.contains(added)&&window.query(clips).size()==count&&window.focused()==firstClip&&
+          window.editing()==firstClip&&window.caption(cap)=="Opening take 2 draft","Removing another clip preserves an active draft and focus");
+   window.finishEdit(false);pump();
+   expect(window.caption(cap)=="Opening take 2","Draft cancel restores preserved caption");
+   std::cout<<"PASS: stock Tensor Timeline: depth, move, rename, live add/remove, and stable draft, ID and focus.\n";
   }else for(int n=0;!window.closed()&&(!frames||n<frames);){
    if(!window.frame({},n+1==frames?capture:std::filesystem::path{}))continue;
    ++n;process();
@@ -7730,6 +8169,88 @@ int main(int argc,char** argv){
   return 0;
  }catch(const std::exception& e){std::cerr<<"SpatialTimeline: "<<e.what()<<'\n';return 1;}
 }
+~~~
+
+<a id="program-spatialsidebar"></a>
+
+#### SpatialSidebar
+
+Reusable hover reveal with smooth reversal, pinning and Escape dismissal; run --self-test.
+
+Source: examples/sidebar.cpp. Build target: SpatialSidebar. Output: bin/sidebar.
+
+~~~cpp
+#include <SpatialUI/Tensor/Sidebar.hpp>
+#include <SpatialUI/Glass/Testing.hpp>
+#include <array>
+#include <iostream>
+#include <string_view>
+
+int main(int argc,char** argv) try {
+ namespace g=spatialui::glass;
+ using namespace spatialui::tensor;
+ Scene scene({0,false,{},false});
+ const auto title=scene.text("Point at the blue rail • Enter to pin • Esc to dismiss");
+ scene.add(recipe::label({450,155,730,55},title,22));
+ const auto status=scene.text("Nothing selected");
+ scene.add(recipe::label({450,370,500,70},status,30));
+ const std::array items{SidebarItem{"Timeline",8010},SidebarItem{"Lighting",8011},SidebarItem{"Assets",8012}};
+ Sidebar sidebar(scene,SidebarOptions{},items);
+ Window window({g::Runtime::executableDirectory(argv[0]),"SpatialUI Sidebar"},std::move(scene));
+ unsigned itemClicks=0;
+ auto afterFrame=[&]{
+  if(auto action=window.takeAction();action&&!sidebar.handle(*action)) {
+   for(const auto& item:items)if(item.action==action->code) {
+    window.setCaption(status,item.label);++itemClicks;
+   }
+  }
+  sidebar.update(window,window.lastInput().delta);
+ };
+ if(argc>1&&std::string_view(argv[1])=="--self-test"){
+  using g::testing::expect;
+  auto step=[&](float x,float y=.0f,g::Pointer edge=g::Pointer::move,int key=-1){
+   g::testing::step(window,{key,edge,x,y,1.f/60.f});afterFrame();
+  };
+  auto frames=[&](int n,float x,float y){for(int i=0;i<n;i++)step(x,y);};
+  auto click=[&](float x,float y){
+   step(x,y,g::Pointer::press);step(x,y,g::Pointer::release);
+  };
+  frames(3,135,161);click(135,161);
+  expect(itemClicks==0&&sidebar.progress()==0,"Hidden sidebar must never activate");
+  frames(3,35,161);
+  expect(sidebar.progress()>0&&sidebar.progress()<1,"Hover reveal eases from closed");
+  frames(20,35,161);
+  expect(sidebar.progress()==1,"Rail hover fully reveals");
+  frames(20,125,161);
+  expect(sidebar.progress()==1,"Pointer over content keeps the bar open");
+  click(135,161);
+  expect(itemClicks==1&&window.caption(status)=="Timeline","Visible button activates through GPU");
+  frames(6,450,310);
+  expect(sidebar.progress()==1,"Brief pointer exit honors the delay");
+  frames(9,450,310);
+  expect(sidebar.progress()>0&&sidebar.progress()<1,"Long exit starts smooth dismissal");
+  auto before=sidebar.progress();
+  frames(2,35,160);
+  expect(sidebar.progress()>before&&sidebar.progress()<=1,"Entering mid-close reverses smoothly");
+  frames(35,450,310);
+  expect(sidebar.progress()==0,"Sidebar reaches closed state");
+  window.setReducedMotion(true);
+  frames(1,35,160);
+  expect(sidebar.progress()==1,"Reduced motion reveals instantly");
+  frames(1,650,50);
+  expect(window.requestFocus(sidebar.trigger()),"Keyboard can focus rail");
+  step(650,50,g::Pointer::move,102);
+  expect(sidebar.pinned(),"Keyboard activation pins the panel");
+  frames(35,650,50);
+  expect(sidebar.progress()==1,"Pinned panel stays open off pointer");
+  step(650,50,g::Pointer::move,103);
+  expect(!sidebar.pinned()&&sidebar.progress()==0,"Escape dismisses instantly in reduced motion");
+  std::cout<<"PASS: rail hover, slide, guarded hits, delay, reversal, keyboard pin and reduced motion\n";
+  return 0;
+ }
+ while(!window.closed())if(window.frame())afterFrame();
+ return 0;
+}catch(const std::exception& e){std::cerr<<"SpatialSidebar: "<<e.what()<<'\n';return 1;}
 ~~~
 
 <a id="program-spatialworkbench"></a>

@@ -284,6 +284,7 @@ void DocumentView::blur(){
  w.document_=nullptr;w.runtime_.setTextEntry(false);if(w.ime_)w.ime_->focus(false);
  v.composition.clear();v.visualDirty=true;v.lastFocusedRow=0;refresh();
 }
+bool DocumentView::ownsRow(Id id)const{return std::ranges::find(p_->slots,id)!=p_->slots.end();}
 bool DocumentView::focused()const{return p_->w.document_==this;}
 void DocumentView::setWidth(float width){
  if(!std::isfinite(width)||width<24||width>5000)throw std::invalid_argument("Unsupported document viewport width");

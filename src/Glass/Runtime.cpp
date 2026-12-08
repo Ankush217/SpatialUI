@@ -60,7 +60,7 @@ private:
  std::vector<VkImage> images;std::vector<VkImageView> views;std::vector<VkFramebuffer> framebuffers;std::vector<VkSemaphore> finishes;
  VkRenderPass pass{};VkPipelineLayout layout{};VkPipeline raster{},compute{},viewportPipeline{};
  VkDescriptorSetLayout dsl{};VkDescriptorPool descPool{};VkDescriptorSet set{};
- Buffer data{},font{},readback{},viewportGeometry{},viewportPixels{};bool canCapture=false;
+ Buffer data{},font{},readback{},viewportGeometry{},viewportPixels{},imagePixels{};bool canCapture=false;
  std::unique_ptr<detail::ViewportRayTrace> viewportRT;
  bool rayQueryEnabled=false,rayGeometryDirty=false;
  unsigned rayPoseDirty=0;
@@ -315,7 +315,7 @@ public:
    if(layout)vkDestroyPipelineLayout(device,layout,nullptr);
    if(descPool)vkDestroyDescriptorPool(device,descPool,nullptr);
    if(dsl)vkDestroyDescriptorSetLayout(device,dsl,nullptr);
-   destroyBuffer(viewportPixels);destroyBuffer(viewportGeometry);destroyBuffer(font);destroyBuffer(data);
+   destroyBuffer(imagePixels);destroyBuffer(viewportPixels);destroyBuffer(viewportGeometry);destroyBuffer(font);destroyBuffer(data);
    if(acquire)vkDestroySemaphore(device,acquire,nullptr);
    if(ready)vkDestroyFence(device,ready,nullptr);
    if(pool)vkDestroyCommandPool(device,pool,nullptr);
@@ -521,13 +521,14 @@ public:
   VkBufferUsageFlags sceneUsage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
   if(tensorHardware)sceneUsage|=VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT|VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
   makeBuffer(data,(stateWords+(tensorHardware?uiRayWords:0))*sizeof(uint32_t),sceneUsage);makeFont();
-  const uint32_t descriptorCount=config.shaderSet=="tensor"?4u:2u;
-  if(descriptorCount==4){makeBuffer(viewportGeometry,4);makeBuffer(viewportPixels,4);}
+  const uint32_t descriptorCount=config.shaderSet=="tensor"?5u:2u;
+  if(descriptorCount==5){makeBuffer(viewportGeometry,4);makeBuffer(viewportPixels,4);makeBuffer(imagePixels,4);*static_cast<uint32_t*>(imagePixels.ptr)=0;}
   const VkDescriptorSetLayoutBinding basic[]{
    {0,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,nullptr},
    {1,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_FRAGMENT_BIT,nullptr},
    {2,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr},
-   {3,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,nullptr}
+   {3,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,nullptr},
+   {6,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_FRAGMENT_BIT,nullptr}
   };
   std::vector<VkDescriptorSetLayoutBinding> binds(basic,basic+descriptorCount);
   if(viewportHardware)binds.push_back({4,VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr});
@@ -541,10 +542,10 @@ public:
   check(vkCreateDescriptorPool(device,&dp,nullptr,&descPool),"Create descriptor pool");
   VkDescriptorSetAllocateInfo de{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};de.descriptorPool=descPool;de.descriptorSetCount=1;de.pSetLayouts=&dsl;
   check(vkAllocateDescriptorSets(device,&de,&set),"Allocate scene descriptors");
-  std::array<VkDescriptorBufferInfo,4> bufs{{{data.handle,0,VK_WHOLE_SIZE},{font.handle,0,VK_WHOLE_SIZE},
-   {viewportGeometry.handle,0,VK_WHOLE_SIZE},{viewportPixels.handle,0,VK_WHOLE_SIZE}}};
-  std::array<VkWriteDescriptorSet,4> wr{};
-  for(uint32_t j=0;j<descriptorCount;j++){wr[j].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;wr[j].dstSet=set;wr[j].dstBinding=j;wr[j].descriptorCount=1;wr[j].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;wr[j].pBufferInfo=&bufs[j];}
+  std::array<VkDescriptorBufferInfo,5> bufs{{{data.handle,0,VK_WHOLE_SIZE},{font.handle,0,VK_WHOLE_SIZE},
+   {viewportGeometry.handle,0,VK_WHOLE_SIZE},{viewportPixels.handle,0,VK_WHOLE_SIZE},{imagePixels.handle,0,VK_WHOLE_SIZE}}};
+  std::array<VkWriteDescriptorSet,5> wr{};
+  for(uint32_t j=0;j<descriptorCount;j++){wr[j].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;wr[j].dstSet=set;wr[j].dstBinding=basic[j].binding;wr[j].descriptorCount=1;wr[j].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;wr[j].pBufferInfo=&bufs[j];}
   vkUpdateDescriptorSets(device,descriptorCount,wr.data(),0,nullptr);
   if(tensorHardware)try{
    uiRT=std::make_unique<detail::UiRayTrace>(device,gpu,data.handle,stateWords*sizeof(uint32_t),uiRayBoxes);
@@ -783,6 +784,21 @@ public:
   vkUpdateDescriptorSets(device,2,update.data(),0,nullptr);
   viewportWords=words.size();viewportSlots=slots;rayGeometryDirty=viewportRTpipeline!=VK_NULL_HANDLE;
  }
+ void imageData(std::span<const uint32_t> words){
+  if(config.shaderSet!="tensor"||words.empty()||words.size()>4194401u)
+   throw std::invalid_argument("Invalid Tensor image upload");
+  wait();
+  Buffer image{};
+  try{makeBuffer(image,words.size_bytes());}
+  catch(...){destroyBuffer(image);throw;}
+  std::memcpy(image.ptr,words.data(),words.size_bytes());
+  VkDescriptorBufferInfo buffer{image.handle,0,VK_WHOLE_SIZE};
+  VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+  write.dstSet=set;write.dstBinding=6;write.descriptorCount=1;
+  write.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;write.pBufferInfo=&buffer;
+  vkUpdateDescriptorSets(device,1,&write,0,nullptr);
+  destroyBuffer(imagePixels);imagePixels=image;
+ }
  void writeViewport(std::size_t off,std::span<const uint32_t> words){
   if(!viewportSlots||off>viewportWords||words.size()>viewportWords-off)throw std::out_of_range("Viewport data range");
   if(words.empty())return;
@@ -818,6 +834,7 @@ Runtime::~Runtime()=default;
 bool Runtime::frame(std::optional<Input> in,const fs::path& capture){return p_->frame(in,capture);}
 bool Runtime::closed()const{return p_->closed();}
 void Runtime::resize(int w,int h){p_->resize(w,h);}
+void Runtime::imageData(std::span<const uint32_t> words){p_->imageData(words);}
 void Runtime::viewportData(std::span<const uint32_t> words,unsigned slots){p_->viewportData(words,slots);}
 void Runtime::writeViewport(std::size_t off,std::span<const uint32_t> words){p_->writeViewport(off,words);}
 void Runtime::updateFont(std::size_t off,std::span<const uint32_t> value){p_->updateFont(off,value);}

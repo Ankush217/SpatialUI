@@ -89,9 +89,10 @@ assets beside the program. You do not need to install SpatialUI globally.
 | Palette Lab | `palette/SpatialPaletteLab` | Drag a swatch; **1** switches volume/slice, **2/3** change lightness, **4** pins. |
 | Back Shelf | `shelf/SpatialShelfLab` | **1/2** browse depth, **3** compares two versions, **4** restacks. |
 | Document | `document/SpatialDocument` | Click to edit, Enter for a new line; Ctrl+B/I/U and Ctrl+Z. |
-| Timeline | `timeline/SpatialTimeline` | Move and rename a clip, then expand and collapse its track without losing focus. [Workflow](docs/timeline-0.6.md). |
+| Timeline | `timeline/SpatialTimeline` | Add, move, rename, or remove clips. Expand and collapse tracks without losing edit focus. [Workflow](docs/timeline-0.6.md). |
 | Calculator | `calculator/SpatialCalculator` | Try the calculator with a flowing Liquid body, Clear Glass keys, and a Paper equals key. |
 | Studio | `studio/SpatialStudio` | Press **6** for authored vs. resolved tensors, pick reasons, and frame diagnostics. [Inspector](docs/studio.md#inspector). |
+| Reveal Sidebar | `sidebar/SpatialSidebar` | Hover, pin, or dismiss a reusable sliding menu. [Live UI](docs/live-ui.md). |
 | SDK Starter | `starter/SpatialStarter` | A short, clickable first app. Follow [RoadBook.md](RoadBook.md) to build it as a separate project. |
 | Material Lab | `materials/SpatialMaterialLab` | Compare acrylic, paper, metal, wood, liquid, neon, hologram, and Clear Glass. Use `--wood` for four light/dark flat and textured-mesh samples. |
 | Wooden Start Button | `materials/SpatialWoodButton` | Press a textured wooden mesh into a graphite mount, viewed straight from above. |

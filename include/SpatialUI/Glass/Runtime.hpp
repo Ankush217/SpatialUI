@@ -59,6 +59,7 @@ public:
  void setTextEntry(bool enabled);
  std::string takeTextEvents();
  void viewportData(std::span<const uint32_t>,unsigned slots);
+ void imageData(std::span<const uint32_t>);
  void writeViewport(std::size_t,std::span<const uint32_t>);
  void updateFont(std::size_t wordOffset,std::span<const uint32_t>);
  void clipboard(std::string_view);

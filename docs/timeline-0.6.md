@@ -23,6 +23,10 @@ and add `.exe` on Windows).
    keyboard focus stay on the original clip. You can also commit first
    and press **8** to collapse from the keyboard.
 
+5. Click **New clip** to add to the selected or focused track. **Remove selected**
+   deletes the clip without recreating the window. Editing another clip keeps
+   its caption draft and keyboard focus.
+
 **3–7** toggle the existing shelf, cutaway, detail zoom, dual view, and compact
 arrangement. **T** changes theme; **M** toggles reduced motion; **Ctrl+Q**
 closes the app. No video or audio decoding, project saving, or export is
@@ -38,7 +42,8 @@ ctest --test-dir build/linux-tensor -R 'tensor_timeline_workflow_gpu|tensor_work
 The first test drives the actual application through GPU pointer input and
 toolbar keyboard actions. It checks all three depths, pointer drag, keyboard
 nudging, single-track expansion, renaming, collapse with a live draft, focus
-preservation, and picking the same ID at the new position. The second test
+preservation, picking the same ID at the new position, and live addition and
+removal without interrupting another clip’s edit. The second test
 independently checks exact queries, rejected atomic batches, depth mapping and
 draft identity through the public API. The optional capture shows the edited
 collapsed view.
